@@ -96,7 +96,7 @@ test('every public config field has exactly one entry in the card: a control, or
     // Nothing on the card points at a field the schema does not have (the properties text is a mirror, not a field).
     for (const id of controls.filter(id => id !== 'properties')) assert.ok(publicFields.includes(id), `control ${id} is not a config field`)
     for (const id of notes) assert.ok(publicFields.includes(id), `note ${id} is not a config field`)
-    for (const field of ['enabled', 'automationMode', 'toolSurface', 'opencliEnabled', 'browserRuntime', 'channel', 'headless', 'maxSessions', 'args', 'viewportMode', 'viewportWidth', 'viewportHeight', 'userAgent', 'locale', 'timezoneId', 'proxyServer', 'proxyBypass', 'downloadDir', 'downloadMaxBytes', 'usagePolicy', 'automationAssets', 'authProfiles', 'defaultAuthProfile', 'loginProfiles', 'defaultLoginProfile', 'allowPrivateHosts', 'storageStatePath', 'prompts']) assert.ok(controls.includes(field), `${field} is a control`)
+    for (const field of ['enabled', 'automationMode', 'toolSurface', 'opencliEnabled', 'browserRuntime', 'channel', 'headless', 'maxSessions', 'args', 'viewportMode', 'viewportWidth', 'viewportHeight', 'userAgent', 'locale', 'timezoneId', 'proxyServer', 'proxyBypass', 'downloadDir', 'downloadMaxBytes', 'usagePolicy', 'automationAssets', 'authProfiles', 'defaultAuthProfile', 'loginProfiles', 'defaultLoginProfile', 'loginStrategies', 'loginScope', 'siteRates', 'warmTabs', 'allowPrivateHosts', 'storageStatePath', 'prompts']) assert.ok(controls.includes(field), `${field} is a control`)
     assert.ok(notes.includes('rulePacks'), 'rulePacks has a note')
     assert.ok(!controls.includes('rulePacks'))
     assert.equal(html.includes(locale === 'zh' ? '配置文件' : 'config file'), true, 'the note says where to edit')
@@ -318,6 +318,48 @@ test('the OpenCLI login-profile group: chips, connection, check buttons that loc
     const staged = renderCard!({ locale, values: { loginProfiles: { work: { label: 'Work', platforms: ['zhihu'] } }, defaultLoginProfile: 'work' } })
     assert.ok(staged.html.includes('data-dsb-login-profiles') && staged.html.includes('data-dsb-item="work"'))
     assert.deepEqual(fieldsRendered(staged.html).controls.filter(id => id.startsWith('default') || id === 'loginProfiles').sort(), ['defaultAuthProfile', 'defaultLoginProfile', 'loginProfiles'])
+  }
+})
+
+test('the OpenCLI login routing rows: strategies, the scope line, site rates and warm tabs, in both locales, and each is one control', (t) => {
+  if (skip) return t.skip(skip)
+  const values = {
+    loginProfiles: { work: { label: 'Work', platforms: ['zhihu'] }, home: { label: 'Home', platforms: [] } },
+    loginStrategies: { zhihu: { mode: 'failover', profiles: ['work', 'home'] }, weibo: { mode: 'fixed', profiles: ['home'] } },
+    loginScope: ['work'], siteRates: { zhihu: { minIntervalMs: 3000, maxIntervalMs: 6000 }, bilibili: { minIntervalMs: 0, maxIntervalMs: 0 } }, warmTabs: { enabled: false, idleSeconds: 90 },
+  }
+  const words = { en: { scope: 'Your scope: work', none: 'Not limited', failover: 'Failover', fixed: 'Fixed', rate: '3000–6000 ms', off: 'no spacing' }, zh: { scope: '你设的范围：work', none: '不限定', failover: '按序切换', fixed: '固定', rate: '3000–6000 毫秒', off: '不限速' } }
+  for (const locale of ['en', 'zh'] as const) {
+    const w = words[locale]
+    const { html, missingKeys } = renderCard!({ locale, values })
+    assert.deepEqual(missingKeys, [])
+    assert.ok(html.includes(w.scope), 'the effective scope line')
+    assert.ok(html.match(/data-dsb-item="zhihu"[\s\S]*?<\/div><\/div>/)![0].includes(w.failover) && html.includes('1. work') && html.includes('2. home'))
+    assert.ok(html.match(/data-dsb-item="weibo"[\s\S]*?<\/div><\/div>/)![0].includes(w.fixed))
+    assert.ok(html.includes(w.rate) && html.includes(w.off), 'a rate and a platform with spacing off')
+    assert.ok(html.includes('data-dsb-site-rates') && html.includes('data-dsb-login-strategies'))
+    assert.ok(/id="dsb-warm-idle"[^>]*value="90"/.test(html) || html.includes('value="90"'), 'the idle seconds')
+    const { controls } = fieldsRendered(html)
+    for (const field of ['loginStrategies', 'loginScope', 'siteRates', 'warmTabs']) assert.equal(controls.filter(id => id === field).length, 1, `${field} is one control`)
+    // Without a scope the line says it is not limited.
+    const bare = renderCard!({ locale, values: { ...values, loginScope: undefined } })
+    assert.ok(bare.html.includes(w.none) && !bare.html.includes(w.scope))
+    assert.deepEqual(renderCard!({ locale }).missingKeys, [])
+  }
+})
+
+test('the status list shows a strategy platform after the listed ones, marked as strategy', (t) => {
+  if (skip) return t.skip(skip)
+  const at = new Date().toISOString()
+  const loginView = { profiles: [{ id: 'wsp', label: 'Wsp', platforms: ['weibo'], strategyPlatforms: ['zhihu'], default: false, connected: 'yes', status: [{ platform: 'zhihu', action: 'search', state: 'needs_login', evidence: 'observed', at }] }] }
+  for (const [locale, mark, word] of [['en', 'strategy', 'needs login'], ['zh', '策略', '需要登录']] as const) {
+    const { html, missingKeys } = renderCard!({ locale, loginView })
+    assert.deepEqual(missingKeys, [])
+    const weibo = html.indexOf('data-dsb-login-platform="wsp.weibo"'), zhihu = html.indexOf('data-dsb-login-platform="wsp.zhihu"')
+    assert.ok(weibo > 0 && zhihu > weibo, 'after the listed platform')
+    const line = html.slice(zhihu, html.indexOf('</button>', zhihu))
+    assert.ok(line.includes(mark) && line.includes(word))
+    assert.equal(html.slice(weibo, zhihu).includes(`>${mark}<`), false, 'a listed platform is not marked')
   }
 })
 

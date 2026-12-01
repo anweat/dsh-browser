@@ -15,6 +15,7 @@ export interface LoginProfileViewRow {
     label: string;
     opencliProfile?: string;
     platforms: string[];
+    strategyPlatforms?: string[];
     default: boolean;
     connected: 'yes' | 'no' | 'unknown';
     contextId?: string;

@@ -22,6 +22,7 @@ import { propertyDocs, type DocLang } from './property-docs.ts'
 import { POLICY_SPECS, defaultOf, parsePolicyText, valueText, type PolicyFieldName } from './policy-fields.ts'
 import { parseProfiles, validAuthProfiles, type AuthProfileEntry } from './auth-profiles-form.ts'
 import { parseLoginProfiles, validLoginProfiles, type LoginProfileEntry } from './login-profiles-form.ts'
+import { parseRates, parseScope, parseStrategies, parseWarm, validLoginScope, validLoginStrategies, validSiteRates, validWarmTabs, type RateEntry, type StrategyEntry, type WarmEntry } from './login-routing-form.ts'
 import { PROMPT_TEXT_FIELDS, extraEntries, withExtraEntry, canonicalPrompts, pruneDefaultExtras, type PromptDefaults, type PromptExtraEntry, type PromptExtraKind, type PromptExtraValue, extrasText, getAt, setAt, validExtras, validPrompts, withExtras, type PromptTextFieldId } from './prompts-form.ts'
 
 export type SectionField =
@@ -145,14 +146,14 @@ const jsonField = (field: string, validate?: (value: Record<string, unknown>) =>
 })
 
 /** A JSON array of strings (Chromium launch arguments): written compactly on one line, an empty draft clears it. */
-const stringArrayField = (field: string): SettingsFieldSpec => ({
+const stringArrayField = (field: string, validate?: (value: unknown[]) => boolean): SettingsFieldSpec => ({
   field,
   format: value => Array.isArray(value) && value.length ? JSON.stringify(value) : '',
   parse(text) {
     if (text.trim() === '') return { kind: 'clear' }
     try {
       const value = JSON.parse(text) as unknown
-      return Array.isArray(value) && value.every(entry => typeof entry === 'string' && entry.length > 0) ? { kind: 'set', value } : undefined
+      return Array.isArray(value) && value.every(entry => typeof entry === 'string' && entry.length > 0) && (!validate || validate(value)) ? { kind: 'set', value } : undefined
     } catch { return undefined }
   },
 })
@@ -224,6 +225,10 @@ export const JSON_FIELD_SPECS: readonly SettingsFieldSpec[] = [
   jsonField('prompts', validPrompts),
   jsonField('authProfiles', validAuthProfiles),
   jsonField('loginProfiles', validLoginProfiles),
+  jsonField('loginStrategies', validLoginStrategies),
+  stringArrayField('loginScope', validLoginScope),
+  jsonField('siteRates', validSiteRates),
+  jsonField('warmTabs', validWarmTabs),
   stringArrayField('args'),
 ] as const
 
@@ -287,6 +292,12 @@ export class BrowserSettingsController {
       removeAuthProfile: (id: string) => this.removeAuthProfile(id),
       saveLoginProfile: (id: string, entry: LoginProfileEntry) => this.saveLoginProfile(id, entry),
       removeLoginProfile: (id: string) => this.removeLoginProfile(id),
+      saveLoginStrategy: (platform: string, entry: StrategyEntry) => this.saveLoginStrategy(platform, entry),
+      removeLoginStrategy: (platform: string) => this.removeLoginStrategy(platform),
+      setLoginScope: (ids: string[]) => this.setLoginScope(ids),
+      saveSiteRate: (platform: string, entry: RateEntry) => this.saveSiteRate(platform, entry),
+      removeSiteRate: (platform: string) => this.removeSiteRate(platform),
+      setWarmTabs: (entry: WarmEntry) => this.setWarmTabs(entry),
       resetPromptExtras: () => this.resetPromptExtras(),
       setPromptExtra: (kind: PromptExtraKind, key: string, value: PromptExtraValue | undefined) => this.setPromptExtra(kind, key, value),
     }
@@ -573,6 +584,71 @@ export class BrowserSettingsController {
     delete current[id]
     this.stageLoginProfiles(current)
     if (this.form.field('defaultLoginProfile').text === id) this.form.actions().edit('defaultLoginProfile', '')
+    // A strategy or scope that names it would point at nothing: take the id out of both (a strategy left with no profile goes too).
+    const strategies = parseStrategies(this.form.field('loginStrategies').text)
+    if (Object.values(strategies).some(entry => entry.profiles.includes(id))) {
+      const kept: Record<string, StrategyEntry> = {}
+      for (const [platform, entry] of Object.entries(strategies)) {
+        const profiles = entry.profiles.filter(other => other !== id)
+        if (profiles.length) kept[platform] = { mode: entry.mode, profiles }
+      }
+      this.stageStrategies(kept)
+    }
+    const scope = parseScope(this.form.field('loginScope').text)
+    if (scope.includes(id)) this.setLoginScope(scope.filter(other => other !== id))
+  }
+
+  // --- OpenCLI login routing: strategies, scope, site rates, warm tabs -------------------------------------------------
+
+  private stageStrategies(next: Record<string, StrategyEntry>): void {
+    const spec = ALL_FIELD_SPECS.find(entry => entry.field === 'loginStrategies')!
+    const stored = this.scope.getSnapshot().value?.loginStrategies
+    const canonical = (map: Record<string, StrategyEntry>) => JSON.stringify(Object.keys(map).sort().map(platform => [platform, map[platform]!.mode, [...map[platform]!.profiles]]))
+    const same = canonical(next) === canonical(parseStrategies(spec.format(stored)))
+    this.form.actions().edit('loginStrategies', same ? spec.format(stored) : JSON.stringify(next, null, 2))
+  }
+
+  saveLoginStrategy(platform: string, entry: StrategyEntry): void {
+    this.stageStrategies({ ...parseStrategies(this.form.field('loginStrategies').text), [platform]: { mode: entry.mode, profiles: [...entry.profiles] } })
+  }
+
+  removeLoginStrategy(platform: string): void {
+    const current = parseStrategies(this.form.field('loginStrategies').text)
+    delete current[platform]
+    this.stageStrategies(current)
+  }
+
+  /** Stage the user's scope; an empty list clears the setting (not limited). */
+  setLoginScope(ids: string[]): void {
+    const spec = ALL_FIELD_SPECS.find(entry => entry.field === 'loginScope')!
+    const stored = this.scope.getSnapshot().value?.loginScope
+    const same = JSON.stringify(ids) === JSON.stringify(parseScope(spec.format(stored)))
+    this.form.actions().edit('loginScope', same ? spec.format(stored) : ids.length ? JSON.stringify(ids) : '')
+  }
+
+  private stageRates(next: Record<string, RateEntry>): void {
+    const spec = ALL_FIELD_SPECS.find(entry => entry.field === 'siteRates')!
+    const stored = this.scope.getSnapshot().value?.siteRates
+    const canonical = (map: Record<string, RateEntry>) => JSON.stringify(Object.keys(map).sort().map(platform => [platform, map[platform]!.minIntervalMs, map[platform]!.maxIntervalMs ?? map[platform]!.minIntervalMs]))
+    const same = canonical(next) === canonical(parseRates(spec.format(stored)))
+    this.form.actions().edit('siteRates', same ? spec.format(stored) : JSON.stringify(next, null, 2))
+  }
+
+  saveSiteRate(platform: string, entry: RateEntry): void {
+    this.stageRates({ ...parseRates(this.form.field('siteRates').text), [platform]: { minIntervalMs: entry.minIntervalMs, ...entry.maxIntervalMs === undefined ? {} : { maxIntervalMs: entry.maxIntervalMs } } })
+  }
+
+  removeSiteRate(platform: string): void {
+    const current = parseRates(this.form.field('siteRates').text)
+    delete current[platform]
+    this.stageRates(current)
+  }
+
+  setWarmTabs(entry: WarmEntry): void {
+    const spec = ALL_FIELD_SPECS.find(item => item.field === 'warmTabs')!
+    const stored = this.scope.getSnapshot().value?.warmTabs
+    const same = JSON.stringify(entry) === JSON.stringify(parseWarm(spec.format(stored)))
+    this.form.actions().edit('warmTabs', same ? spec.format(stored) : JSON.stringify({ enabled: entry.enabled, idleSeconds: entry.idleSeconds }, null, 2))
   }
 
   snapshot(): BrowserCardState { return this.store.getSnapshot() }
