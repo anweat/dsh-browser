@@ -123,3 +123,16 @@ opencli doctor
 **状态**：平台搜索把结果报给 `browser.reportLoginOutcome(...)`，插件把“可用 / 需要登录 / 未确认 / 被拦”连同时间记在数据目录的 `login-status.json` 里，设置卡片里显示。文件里只有状态、来源（搜索 / 检查）、时间和一个简短的错误代码，**没有账号名、身份信息或 cookie**；超过 2000 行丢最旧的，文件损坏时从空开始并把坏文件留作 `.bad`。连接状态是只读地问 OpenCLI daemon（`127.0.0.1:19825/status`）和读 OpenCLI 自己的别名文件得到的，daemon 不可达时显示“不知道”；这只在 OpenCLI 启用时进行。
 
 **检查**：设置卡片里每个平台的“检查”按钮会运行一次 `opencli [--profile X] <平台> whoami -f json`（走与其他 OpenCLI 调用相同的限流，60 秒上限），只读取是否已登录，别的字段一律丢弃。**只有你点按钮才会检查**，模型没有对应的动作，也不会因此访问站点。没有 `whoami` 的站点会告诉你“不能在这里检查”，不改变状态；Chrome profile 没连上会说明哪个 profile 没连上。
+
+### 策略、范围、限频与保留标签页（M2）
+
+四个可选设置，都在设置卡片的同一个分组里改。都不写时，行为与上面一样。
+
+- **`loginStrategies`**：`{ <平台>: { mode: 'fixed' | 'failover', profiles: [名称…] } }`（1–8 个已有的 profile 名称，不存在的名称被丢弃并警告）。`fixed` 只用列出的第一个；`failover` 按顺序试。没写策略的平台照上面的规则选一个 profile。**遇到验证码、风控或限流时不会换下一个 profile**：这样换账号等于绕开站点的保护，不做。只有 profile 没连接、或者没登录，才换下一个；换的动作由调用方（Web Search Pro）按 `loginPlan` 执行，本插件不替它换。目前只管搜索。
+- **`loginScope`**：你设的默认范围（profile 名称列表，留空 = 不限定）。你设了它，就只在其中选 profile：策略里落在范围内的排在前面，范围内没有策略命中时按范围里的顺序（`fixed` 和没写策略的平台只取第一个）；范围外的 profile 一次都不会出现在计划里。模型传来的范围超出你的范围时，超出的部分被忽略并附说明；你没设时才用模型给的范围（不存在的名称同样被忽略）。
+- **`siteRates`**：`{ <平台>: { minIntervalMs, maxIntervalMs? } }`，毫秒，0–600000，最大不能小于最小，省略最大就等于最小。同一个 profile 搜同一站点时，**两次开始之间**至少隔这么久（在最小和最大之间随机取）。没写的平台默认 2000–4000；0 和 0 表示这个平台不限。排队等超过 60 秒会报 `SITE_BUSY`。
+- **`warmTabs`**：`{ enabled（默认开）, idleSeconds（30–3600，默认 300） }`。搜索时用 OpenCLI 的 `--site-session persistent` 保留该站点的标签页；一个 profile×站点空闲超过 `idleSeconds`，就向 OpenCLI daemon 发 `close-window` 释放 `site:<站点>` 会话（带上该 profile 的 contextId，查不到就不带）。正在搜索的会话不会被释放；插件关闭时全部释放；释放失败只记日志，不报错。OpenCLI 关闭或 `enabled` 为 false 时不发。
+
+**`browser.loginPlan({ platform, scope? })`**（异步，最多等 800 毫秒读一次 daemon）返回这次搜索按什么顺序试哪些 profile：`candidates`（顺序即尝试顺序，每项 `id`、`label`、`opencliProfile?`，已知没连接的带 `skip: { reason: 'disconnected' }`，6 小时内搜索或检查确认过未登录的带 `skip: { reason: 'needs_login', since }`；“不知道”不算跳过，超过 6 小时会再试一次）、`mode`（`fixed` / `failover` / `single`，`single` = 这个平台没有策略）、`scope`（`source` 为 `user` / `model` / `none`，`profiles`，被忽略的 `ignored`）、`warm`（`warmTabs.enabled`）和有东西被忽略时的中文 `note`。连接状态：缓存冷了或超过 5 秒就先读一次 daemon（并发的计划共用同一次读取，最多等 800 毫秒）；超时或失败就用缓存里最多两分钟前的读数，再没有就当作“不知道”（不跳过）。
+
+**`browser.siteTurn({ platform, profile, signal? })`** 先拿到再去调用 opencli：同一个 profile×站点一次只跑一个、先到先得，并保证两次开始之间的间隔；返回 `{ release(), waitedMs }`。`release()` 可重复调用；5 分钟没释放会被强制释放并记一条警告；等超过 60 秒以 `code: 'SITE_BUSY'` 失败；`signal` 取消时以 `AbortError` 失败，队列保持一致。

@@ -9,12 +9,14 @@
 
 import { useState } from 'react'
 import { loginIdProblem, loginLabelProblem, loginOpencliProblem, loginPlatformProblem, parseLoginProfiles, relativeAge, type LoginProfileEntry } from './login-profiles-form.ts'
+import { LOGIN_STRATEGY_MAX_PROFILES, SITE_RATE_DEFAULT, WARM_IDLE_MAX_SECONDS, WARM_IDLE_MIN_SECONDS, parseRates, parseScope, parseStrategies, parseWarm, rateFromText, rateProblem, routingPlatformProblem, routingProfileProblem, type RateEntry, type StrategyEntry } from './login-routing-form.ts'
+import { LOGIN_MAX_PROFILES } from './login-profiles-form.ts'
 import { checkKey, type LoginProfileViewRow, type LoginStatusRowView } from './login-status-client.ts'
 import { controlId, fill, rowLabels, useField, useOverriddenCount, type Card } from './field-rows.tsx'
 import { styles as css } from './styles.ts'
-import { Badge, Btn, Chips, Dialog, Group, Item, Row, Select, SubHead, TextInput, type Tone } from './ui-kit.tsx'
+import { Badge, Btn, Chips, Dialog, Group, Item, Row, Select, SubHead, TextInput, Toggle, UnitInput, type Tone } from './ui-kit.tsx'
 
-export const LOGIN_FIELDS = ['defaultLoginProfile'] as const
+export const LOGIN_FIELDS = ['defaultLoginProfile', 'loginStrategies', 'loginScope', 'siteRates', 'warmTabs'] as const
 
 function useStaged(card: Card) {
   const text = card.useBrowserSettings(snapshot => snapshot.jsonFields.loginProfiles?.text ?? '')
@@ -101,6 +103,158 @@ function DefaultRow({ card }: { card: Card }) {
   </Row>
 }
 
+
+// -- routing: strategies, scope, site rates, warm tabs -------------------------------------------------------------
+
+function useRouting(card: Card) {
+  const read = (name: string) => card.useBrowserSettings(snapshot => snapshot.jsonFields[name]?.text ?? '')
+  const disabled = card.useBrowserSettings(snapshot => !snapshot.writable)
+  return { strategies: parseStrategies(read('loginStrategies')), scope: parseScope(read('loginScope')), rates: parseRates(read('siteRates')), warm: parseWarm(read('warmTabs')), disabled }
+}
+
+function StrategyDialog(props: { card: Card; platform?: string; entry?: StrategyEntry; existing: readonly string[]; known: readonly string[]; disabled: boolean; onClose: () => void }) {
+  const { card, entry } = props
+  const { t } = card
+  const editing = props.platform !== undefined
+  const [platform, setPlatform] = useState(props.platform ?? '')
+  const [mode, setMode] = useState<'fixed' | 'failover'>(entry?.mode ?? 'failover')
+  const [profiles, setProfiles] = useState<string[]>(entry?.profiles ?? [])
+  const [confirmRemove, setConfirmRemove] = useState(false)
+  const refused = editing || platform === '' ? undefined : routingPlatformProblem(platform, props.existing)
+  const complete = (editing || (platform !== '' && !refused)) && profiles.length >= 1
+  const save = () => {
+    if (!complete) return
+    card.saveLoginStrategy(editing ? props.platform! : platform, { mode, profiles })
+    props.onClose()
+  }
+  return <Dialog open title={editing ? t('strategyEdit') : t('strategyNew')} closeLabel={t('close')} onClose={props.onClose}
+    footer={<>
+      {editing ? (confirmRemove
+        ? <Btn danger disabled={props.disabled} onClick={() => { card.removeLoginStrategy(props.platform!); props.onClose() }} data="strategy-remove-confirm">{t('loginRemoveConfirm')}</Btn>
+        : <Btn danger disabled={props.disabled} onClick={() => setConfirmRemove(true)} data="strategy-remove">{t('strategyRemove')}</Btn>) : null}
+      <Btn onClick={props.onClose} data="strategy-cancel">{t('cancel')}</Btn>
+      <Btn primary disabled={!complete || props.disabled} onClick={save} data="strategy-save">{t('done')}</Btn>
+    </>}>
+    <Row id="dsb-strategy-platform" label={t('strategyPlatform')} hint={t('strategyPlatformHint')} invalid={!!refused} problem={refused ? t(refused) : undefined} labels={rowLabels(t)} wide>
+      {editing ? <code>{props.platform}</code> : <TextInput id="dsb-strategy-platform" value={platform} invalid={!!refused} disabled={props.disabled} placeholder="zhihu" code onChange={setPlatform} />}
+    </Row>
+    <Row id="dsb-strategy-mode" label={t('strategyMode')} hint={t(mode === 'fixed' ? 'strategyModeFixedHint' : 'strategyModeFailoverHint')} labels={rowLabels(t)} wide>
+      <Select id="dsb-strategy-mode" value={mode} disabled={props.disabled} options={[{ value: 'fixed', label: t('strategyModeFixed') }, { value: 'failover', label: t('strategyModeFailover') }]} onChange={value => setMode(value === 'fixed' ? 'fixed' : 'failover')} />
+    </Row>
+    <Row id="dsb-strategy-profiles" label={t('strategyProfiles')} hint={t('strategyProfilesHint')} labels={rowLabels(t)} wide>
+      <Chips id="dsb-strategy-profiles" values={profiles} disabled={props.disabled} placeholder={props.known[0] ?? 'work'} addLabel={t('strategyProfiles')} removeLabel={t('remove')} onChange={setProfiles}
+        check={(value, existing) => { const problem = routingProfileProblem(value, props.known, existing, LOGIN_STRATEGY_MAX_PROFILES); return problem ? t(problem) : undefined }} />
+    </Row>
+    <p className={css.rowHint} role="note">{t('strategyNoRisk')}</p>
+  </Dialog>
+}
+
+function StrategyList({ card }: { card: Card }) {
+  const { t } = card
+  const { strategies, disabled } = useRouting(card)
+  const { ids: known } = useStaged(card)
+  const [dialog, setDialog] = useState<{ platform?: string } | undefined>()
+  const platforms = Object.keys(strategies).sort()
+  return <Row field="loginStrategies" label={t('loginStrategies')} hint={t('loginStrategiesHint')} help={t('loginStrategiesHelp')} labels={rowLabels(t)} wide>
+    <div className={css.list} data-dsb-login-strategies>
+      {platforms.length === 0 ? <p className={css.empty}>{t('loginStrategiesEmpty')}</p> : null}
+      {platforms.map(platform => {
+        const entry = strategies[platform]!
+        return <Item key={platform} data={platform} title={<code>{platform}</code>}
+          badges={<Badge tone="info">{t(entry.mode === 'fixed' ? 'strategyModeFixed' : 'strategyModeFailover')}</Badge>}
+          meta={entry.profiles.map((id, index) => `${index + 1}. ${id}`).join('  ')}
+          actions={<Btn disabled={disabled} onClick={() => setDialog({ platform })} data="strategy-edit">{t('edit')}</Btn>} />
+      })}
+    </div>
+    <div><Btn disabled={disabled || known.length === 0} onClick={() => setDialog({})} data="strategy-add">{t('strategyAdd')}</Btn></div>
+    {dialog ? <StrategyDialog key={dialog.platform ?? '\u0000new'} card={card} platform={dialog.platform} entry={dialog.platform ? strategies[dialog.platform] : undefined} existing={platforms} known={known} disabled={disabled} onClose={() => setDialog(undefined)} /> : null}
+  </Row>
+}
+
+function ScopeRow({ card }: { card: Card }) {
+  const { t } = card
+  const { scope, disabled } = useRouting(card)
+  const { ids: known } = useStaged(card)
+  return <Row field="loginScope" label={t('loginScope')} hint={t('loginScopeHint')} help={t('loginScopeHelp')} labels={rowLabels(t)} wide>
+    <Chips values={scope} disabled={disabled} placeholder={known[0] ?? 'work'} addLabel={t('loginScope')} removeLabel={t('remove')} onChange={card.setLoginScope}
+      check={(value, existing) => { const problem = routingProfileProblem(value, known, existing, LOGIN_MAX_PROFILES); return problem ? t(problem) : undefined }} />
+    <p className={css.rowHint} role="note" data-dsb-scope-line>{scope.length ? `${t('loginScopeLine')}${scope.join('、')}` : t('loginScopeNone')}</p>
+  </Row>
+}
+
+function RateDialog(props: { card: Card; platform?: string; entry?: RateEntry; existing: readonly string[]; disabled: boolean; onClose: () => void }) {
+  const { card, entry } = props
+  const { t } = card
+  const editing = props.platform !== undefined
+  const [platform, setPlatform] = useState(props.platform ?? '')
+  const [min, setMin] = useState(entry ? String(entry.minIntervalMs) : String(SITE_RATE_DEFAULT.minIntervalMs))
+  const [max, setMax] = useState(entry?.maxIntervalMs !== undefined ? String(entry.maxIntervalMs) : entry ? '' : String(SITE_RATE_DEFAULT.maxIntervalMs))
+  const [confirmRemove, setConfirmRemove] = useState(false)
+  const refused = editing || platform === '' ? undefined : routingPlatformProblem(platform, props.existing)
+  const problem = rateProblem(min, max)
+  const complete = (editing || (platform !== '' && !refused)) && !problem
+  const save = () => {
+    const rate = rateFromText(min, max)
+    if (!complete || !rate) return
+    card.saveSiteRate(editing ? props.platform! : platform, rate)
+    props.onClose()
+  }
+  const unit = t('rateUnit')
+  return <Dialog open title={editing ? t('rateEdit') : t('rateNew')} closeLabel={t('close')} onClose={props.onClose}
+    footer={<>
+      {editing ? (confirmRemove
+        ? <Btn danger disabled={props.disabled} onClick={() => { card.removeSiteRate(props.platform!); props.onClose() }} data="rate-remove-confirm">{t('loginRemoveConfirm')}</Btn>
+        : <Btn danger disabled={props.disabled} onClick={() => setConfirmRemove(true)} data="rate-remove">{t('rateRemove')}</Btn>) : null}
+      <Btn onClick={props.onClose} data="rate-cancel">{t('cancel')}</Btn>
+      <Btn primary disabled={!complete || props.disabled} onClick={save} data="rate-save">{t('done')}</Btn>
+    </>}>
+    <Row id="dsb-rate-platform" label={t('strategyPlatform')} hint={t('strategyPlatformHint')} invalid={!!refused} problem={refused ? t(refused) : undefined} labels={rowLabels(t)} wide>
+      {editing ? <code>{props.platform}</code> : <TextInput id="dsb-rate-platform" value={platform} invalid={!!refused} disabled={props.disabled} placeholder="zhihu" code onChange={setPlatform} />}
+    </Row>
+    <Row id="dsb-rate-min" label={t('rateMin')} hint={t('rateMinHint')} invalid={problem === 'rateMinInvalid'} problem={problem === 'rateMinInvalid' ? t('rateMinInvalid') : undefined} labels={rowLabels(t)} wide>
+      <UnitInput id="dsb-rate-min" value={min} unit={unit} invalid={problem === 'rateMinInvalid'} disabled={props.disabled} onChange={setMin} />
+    </Row>
+    <Row id="dsb-rate-max" label={t('rateMax')} hint={t('rateMaxHint')} invalid={problem === 'rateMaxInvalid' || problem === 'rateMaxBelowMin'} problem={problem === 'rateMaxInvalid' || problem === 'rateMaxBelowMin' ? t(problem) : undefined} labels={rowLabels(t)} wide>
+      <UnitInput id="dsb-rate-max" value={max} unit={unit} invalid={problem === 'rateMaxInvalid' || problem === 'rateMaxBelowMin'} disabled={props.disabled} onChange={setMax} />
+    </Row>
+  </Dialog>
+}
+
+function RateList({ card }: { card: Card }) {
+  const { t } = card
+  const { rates, disabled } = useRouting(card)
+  const [dialog, setDialog] = useState<{ platform?: string } | undefined>()
+  const platforms = Object.keys(rates).sort()
+  return <Row field="siteRates" label={t('siteRates')} hint={t('siteRatesHint')} help={t('siteRatesHelp')} labels={rowLabels(t)} wide>
+    <div className={css.list} data-dsb-site-rates>
+      {platforms.length === 0 ? <p className={css.empty}>{t('siteRatesEmpty')}</p> : null}
+      {platforms.map(platform => {
+        const entry = rates[platform]!
+        const off = entry.minIntervalMs === 0 && (entry.maxIntervalMs ?? 0) === 0
+        return <Item key={platform} data={platform} title={<code>{platform}</code>}
+          badges={off ? <Badge tone="warning">{t('rateOff')}</Badge> : null}
+          meta={off ? t('rateOffMeta') : `${entry.minIntervalMs}–${entry.maxIntervalMs ?? entry.minIntervalMs} ${t('rateUnit')}`}
+          actions={<Btn disabled={disabled} onClick={() => setDialog({ platform })} data="rate-edit">{t('edit')}</Btn>} />
+      })}
+    </div>
+    <div><Btn disabled={disabled} onClick={() => setDialog({})} data="rate-add">{t('rateAdd')}</Btn></div>
+    {dialog ? <RateDialog key={dialog.platform ?? '\u0000new'} card={card} platform={dialog.platform} entry={dialog.platform ? rates[dialog.platform] : undefined} existing={platforms} disabled={disabled} onClose={() => setDialog(undefined)} /> : null}
+  </Row>
+}
+
+function WarmRow({ card }: { card: Card }) {
+  const { t } = card
+  const { warm, disabled } = useRouting(card)
+  const [idle, setIdle] = useState(String(warm.idleSeconds))
+  const seconds = /^\d{1,5}$/.test(idle.trim()) ? Number(idle) : NaN
+  const bad = !(seconds >= WARM_IDLE_MIN_SECONDS && seconds <= WARM_IDLE_MAX_SECONDS)
+  return <Row field="warmTabs" label={t('warmTabs')} hint={t('warmTabsHint')} help={t('warmTabsHelp')} invalid={bad} problem={t('warmIdleInvalid')} labels={rowLabels(t)} wide>
+    <Toggle label={t('warmTabsEnabled')} checked={warm.enabled} disabled={disabled} onChange={enabled => card.setWarmTabs({ enabled, idleSeconds: bad ? warm.idleSeconds : seconds })} />
+    <UnitInput id="dsb-warm-idle" value={idle} unit={t('warmIdleUnit')} invalid={bad} disabled={disabled} ariaLabel={t('warmIdle')}
+      onChange={text => { setIdle(text); const value = /^\d{1,5}$/.test(text.trim()) ? Number(text) : NaN; if (value >= WARM_IDLE_MIN_SECONDS && value <= WARM_IDLE_MAX_SECONDS) card.setWarmTabs({ enabled: warm.enabled, idleSeconds: value }) }} />
+  </Row>
+}
+
 const STATE_LABEL: Record<string, 'loginStateReady' | 'loginStateNeedsLogin' | 'loginStateUnverified' | 'loginStateBlocked' | 'loginStateNone'> = {
   ready: 'loginStateReady', needs_login: 'loginStateNeedsLogin', unverified: 'loginStateUnverified', blocked: 'loginStateBlocked', unknown: 'loginStateNone',
 }
@@ -113,7 +267,7 @@ function ageText(card: Card, at: string): string {
   return age.unit === 'now' ? t('loginAgoNow') : fill(t(age.unit === 'minutes' ? 'loginAgoMinutes' : age.unit === 'hours' ? 'loginAgoHours' : 'loginAgoDays'), { n: age.n })
 }
 
-function PlatformLine({ card, profile, platform }: { card: Card; profile: LoginProfileViewRow; platform: string }) {
+function PlatformLine({ card, profile, platform, viaStrategy }: { card: Card; profile: LoginProfileViewRow; platform: string; viaStrategy?: boolean }) {
   const { t } = card
   const key = checkKey(profile.id, platform)
   const row: LoginStatusRowView | undefined = profile.status.find(entry => entry.platform === platform && entry.action === 'search')
@@ -123,7 +277,7 @@ function PlatformLine({ card, profile, platform }: { card: Card; profile: LoginP
   const label = row ? t(STATE_LABEL[state] ?? 'loginStateNone') : t('loginStateNone')
   return <div className={css.item} data-dsb-login-platform={`${profile.id}.${platform}`}>
     <div className={css.itemMain}>
-      <div className={css.itemTitle}><code>{platform}</code> <Badge tone={row ? STATE_TONE[state] ?? 'outline' : 'outline'}>{label}</Badge>
+      <div className={css.itemTitle}><code>{platform}</code>{viaStrategy ? <> <Badge tone="outline">{t('loginViaStrategy')}</Badge></> : null} <Badge tone={row ? STATE_TONE[state] ?? 'outline' : 'outline'}>{label}</Badge>
         {row ? <span className={css.muted}> {ageText(card, row.at)} · {t('loginSource')}: {row.evidence === 'checked' ? t('loginEvidenceChecked') : t('loginEvidenceObserved')}</span> : null}</div>
       {answer ? <div className={`${css.itemMeta} ${answer.ok ? '' : 'dsb-bad'}`} role="status" data-dsb-login-answer>{answer.message}</div> : null}
     </div>
@@ -148,7 +302,9 @@ function StatusRows({ card }: { card: Card }) {
         const link = connected(profile.connected)
         return <div key={profile.id} className={css.stack} data-dsb-login-status-profile={profile.id}>
           <SubHead>{profile.label} <code>{profile.id}</code> · OpenCLI: <code>{profile.opencliProfile ?? t('loginOpencliDefault')}</code> <Badge tone={link.tone}>{link.text}</Badge>{profile.default ? <> <Badge tone="info">{t('defaultLoginProfile')}</Badge></> : null}</SubHead>
-          {profile.platforms.length === 0 ? <p className={css.empty}>{t('loginNoPlatforms')}</p> : profile.platforms.map(platform => <PlatformLine key={platform} card={card} profile={profile} platform={platform} />)}
+          {profile.platforms.length === 0 && !profile.strategyPlatforms?.length ? <p className={css.empty}>{t('loginNoPlatforms')}</p> : null}
+          {profile.platforms.map(platform => <PlatformLine key={platform} card={card} profile={profile} platform={platform} />)}
+          {(profile.strategyPlatforms ?? []).map(platform => <PlatformLine key={`strategy:${platform}`} card={card} profile={profile} platform={platform} viaStrategy />)}
         </div>
       })}
     </div>
@@ -163,6 +319,10 @@ export function LoginGroup({ card }: { card: Card }) {
   return <Group id="login" title={t('groupLogin')} summary={t('groupLoginSub')} badges={count ? <Badge tone="info">{fill(t('overriddenCount'), { n: count })}</Badge> : null}>
     <ProfileList card={card} />
     <DefaultRow card={card} />
+    <StrategyList card={card} />
+    <ScopeRow card={card} />
+    <RateList card={card} />
+    <WarmRow card={card} />
     <StatusRows card={card} />
   </Group>
 }

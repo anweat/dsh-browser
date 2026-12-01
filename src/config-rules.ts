@@ -127,5 +127,42 @@ export function checkLoginLabel(value: unknown, label: string, fail: Fail): stri
   return text
 }
 
+// -- OpenCLI login routing: strategies, scope, site rates, warm tabs (the rules the server and the card share) -------
+
+export const LOGIN_STRATEGY_MODES = ['fixed', 'failover'] as const
+export type LoginStrategyMode = typeof LOGIN_STRATEGY_MODES[number]
+/** A strategy lists 1 to 8 profiles. */
+export const LOGIN_STRATEGY_MAX_PROFILES = 8
+/** The default spacing between two searches of one profile on one site, in milliseconds. */
+export const SITE_RATE_DEFAULT = { minIntervalMs: 2000, maxIntervalMs: 4000 } as const
+export const SITE_RATE_LIMIT_MS = 600_000
+export const WARM_IDLE_MIN_SECONDS = 30
+export const WARM_IDLE_MAX_SECONDS = 3600
+export const WARM_IDLE_DEFAULT_SECONDS = 300
+
+export function checkStrategyMode(value: unknown, label: string, fail: Fail): LoginStrategyMode {
+  if (!LOGIN_STRATEGY_MODES.includes(value as LoginStrategyMode)) fail(`${label} must be "fixed" or "failover"`)
+  return value as LoginStrategyMode
+}
+
+/** One interval in milliseconds: a whole number from 0 to 600000. */
+export function checkIntervalMs(value: unknown, label: string, fail: Fail): number {
+  return checkInteger(value, label, 0, SITE_RATE_LIMIT_MS, fail)
+}
+
+/** A rate entry: `maxIntervalMs` is optional (it then equals the minimum) and may not be below the minimum. */
+export function checkSiteRate(value: unknown, label: string, fail: Fail): { minIntervalMs: number; maxIntervalMs: number } {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return fail(`${label} must be an object with minIntervalMs`) as never
+  const entry = value as Record<string, unknown>
+  const minIntervalMs = checkIntervalMs(entry.minIntervalMs, `${label}.minIntervalMs`, fail)
+  const maxIntervalMs = entry.maxIntervalMs === undefined || entry.maxIntervalMs === null ? minIntervalMs : checkIntervalMs(entry.maxIntervalMs, `${label}.maxIntervalMs`, fail)
+  if (maxIntervalMs < minIntervalMs) fail(`${label}.maxIntervalMs must not be below minIntervalMs`)
+  return { minIntervalMs, maxIntervalMs }
+}
+
+export function checkIdleSeconds(value: unknown, label: string, fail: Fail): number {
+  return checkInteger(value, label, WARM_IDLE_MIN_SECONDS, WARM_IDLE_MAX_SECONDS, fail)
+}
+
 /** The Fail type for callers that do not import it separately. */
 export type RuleFail = Fail
