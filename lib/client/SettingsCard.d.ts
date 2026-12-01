@@ -3,9 +3,9 @@
  *
  * The page owns the card frame — its title button, disclosure, and artwork come from the slot registration — so this
  * component renders only what goes inside: the one-liner for `view: 'summary'`, and for `view: 'page'` a status
- * summary, nine groups (only "Common" open) and a save bar that stays in view.
+ * summary, ten groups (only "Common" open) and a save bar that stays in view.
  *
- *   Common · Browser · Page environment · Downloads · Sign-in and permissions · Usage limits · Prompts ·
+ *   Common · Browser · Page environment · Downloads · Sign-in and permissions · OpenCLI login profiles · Usage limits · Prompts ·
  *   Automation assets · Advanced: text mode
  *
  * Each group is its own module (`group-*.tsx`) built from the controls in `ui-kit.tsx`: the Host's own switches,

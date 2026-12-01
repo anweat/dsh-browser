@@ -54,6 +54,12 @@
             storageStatePath: 'D:/secrets/forum.json' # Playwright storageState JSON；含 cookie，不要提交到仓库
             allowedDomains: [example.com]             # 只有这些域名（含子域）能用它；至少一个
             persistState: false  # 默认只读（文件须已存在）；true 才会在 context 关闭时回写：只合并“这次改了什么”、同一文件的短操作排队、坏结果不写、先留 .bak，文件可先不存在（规则见 login-and-opencli.md）
+        loginProfiles:           # OpenCLI 登录 profile（不是上面的 storageState）：平台搜索按平台选 Chrome profile。留空 = 关闭，行为与以前一样
+          work:                  # 名称：小写字母、数字、- 与 _，1–32 个字符；最多 16 个
+            label: Work Chrome   # 显示名，1–40 个字符
+            opencliProfile: work # OpenCLI 的别名或 contextId（--profile 的值），无空白、不以 - 开头；省略 = OpenCLI 自己的默认 profile
+            platforms: [zhihu, weibo] # 已登录的平台 id（Web Search Pro 的平台 id，小写），最多 50 个
+        defaultLoginProfile: work # 没有 profile 列出的平台用它；必须是上面的某个名称；只有一个 profile 时它自动是默认
         rulePacks:               # 域名限定、哈希固定的页面增强包；结构复杂，只在配置文件里编辑
           forum-enhanced:
             matches: [example.com]

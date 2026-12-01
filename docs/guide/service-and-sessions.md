@@ -18,7 +18,7 @@ export function apply(ctx: Context) {
 }
 ```
 
-服务接口（结构性，无需共享类型包）见 `src/browser-service.ts` 里的 `BrowserService`；`render`、`snapshot`、`searchResults`、`opencli`、`close` 供其他插件调用，签名相对 0.1.x 没有变化；`searchPage` 是 `searchResults` 的带状态版本（见 [平台搜索页的结论](login-and-opencli.md#平台搜索页的结论searchpage)），类型 `SearchPageState` / `SearchPageResult` 从包入口导出。
+服务接口（结构性，无需共享类型包）见 `src/browser-service.ts` 里的 `BrowserService`；`render`、`snapshot`、`searchResults`、`opencli`、`close` 供其他插件调用，签名相对 0.1.x 没有变化；`searchPage` 是 `searchResults` 的带状态版本（见 [平台搜索页的结论](login-and-opencli.md#平台搜索页的结论searchpage)），类型 `SearchPageState` / `SearchPageResult` 从包入口导出。可选的 OpenCLI 登录 profile 另有 `loginProfiles()`、`loginProfileFor({ platform })`、`reportLoginOutcome(...)` 三个方法（类型 `LoginProfilesView` 等同样导出），见 [OpenCLI 登录 profile](login-and-opencli.md#opencli-登录-profile)。
 
 ## 跨 session 隔离
 

@@ -137,6 +137,7 @@ export interface WriteIo {
     budgetMs?: number;
 }
 export declare const RENAME_RETRY_BUDGET_MS = 2000;
+export declare function renameWithRetry(from: string, to: string, io: WriteIo): Promise<void>;
 /**
  * Merge a delta into the file as it is NOW (a profile whose file does not exist yet gets it, even empty: that is how a
  * `persistState` profile is bootstrapped) and write it, keeping the previous content as `<file>.bak` (one generation).
