@@ -256,7 +256,7 @@ export interface WriteIo {
 const RENAME_RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES'])
 export const RENAME_RETRY_BUDGET_MS = 2000
 
-async function renameWithRetry(from: string, to: string, io: WriteIo): Promise<void> {
+export async function renameWithRetry(from: string, to: string, io: WriteIo): Promise<void> {
   const rename = io.rename ?? fs.renameSync
   const sleep = io.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)))
   const retry = (io.platform ?? process.platform) === 'win32'

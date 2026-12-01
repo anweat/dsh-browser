@@ -33,6 +33,8 @@ import { BUILTIN_SCRIPTS, builtinScript, executeUserscript, validateUserscript, 
 import { configuredBrowserActions, configuredBrowserTools, type AutomationMode } from './freedom.ts'
 import { describeOpencliError, filterOpencliCatalog, parseOpencliCatalog, parseOpencliCatalogPage, parseOpencliFailure, parseOpencliHelp, type OpencliCatalogFilter, type OpencliCatalogItem } from './opencli-catalog.ts'
 import { UsageGovernor } from './usage-policy.ts'
+import { LoginService, type LoginCheckResult, type LoginProfilesView, type LoginSeams } from './login-service.ts'
+import type { LoginAction, LoginOutcome } from './login-status.ts'
 import { KeyedMutex, captureStorageState, computeDelta, mergeIntoFile, scopeState, StateWriteError, stateFileKey, writeBackSkipReason, type StorageState, type WriteBackHint, type WriteBackOutcome } from './auth-state.ts'
 import { DEFAULT_SEARCH_TIMEOUT_MS, MAX_RESULTS, NO_WRITE_BACK_STATES, POLL_MS, SearchJudge, navigationFailure, normalizeSample, signalsExpression, stripUrl, type PlatformSpec, type SearchItem, type SearchPageResult, type Verdict } from './search-signals.ts'
 import { PolicyOverlayStore, domainBase, type AuditEntry, type ChangeMeta, type Direction, type PolicyChange, type PolicyDiff } from './policy-overlay.ts'
@@ -528,12 +530,14 @@ export class BrowserService {
   private readonly journals = new Map<string, SessionJournal>()
   /** How many sessions may hold a context+page at once before LRU eviction. */
   private readonly sessionLimit: number
+  /** OpenCLI login profiles: which Chrome profile a platform runs in, and what was seen of its logins. */
+  private readonly login: LoginService
 
   /**
    * `probe` replaces what the service reads from the machine (system browsers, file existence); tests use it, the
    * plugin never passes it.
    */
-  constructor(private readonly config: ResolvedConfig, private readonly probe: { systemBrowsers?: () => SystemBrowser[]; exists?: (file: string) => boolean } = {}) {
+  constructor(private readonly config: ResolvedConfig, private readonly probe: { systemBrowsers?: () => SystemBrowser[]; exists?: (file: string) => boolean; login?: LoginSeams } = {}) {
     this.policyStore = new PolicyOverlayStore({
       file: config.policyOverlayFile,
       authDir: config.authDir,
@@ -545,6 +549,7 @@ export class BrowserService {
     const effective = this.policyStore.effective()
     this.authProfiles = new AuthProfileStore(effective.authProfiles)
     this.usageGovernor = new UsageGovernor(effective.usagePolicy)
+    this.login = new LoginService(config, (args, opts) => this.opencli(args, opts), probe.login)
     this.sessionLimit = Math.max(1, Number.isInteger(config.maxSessions) ? config.maxSessions : DEFAULT_MAX_SESSIONS)
   }
 
@@ -606,6 +611,11 @@ export class BrowserService {
     return { revision: applied.revision, direction: applied.diff.direction, diff: applied.diff, audit: applied.audit, sessionsClosed: closed, before: summary(applied.before), after: summary(applied.after) }
   }
 
+  /** The warnings found at startup, plus those of a login-profile edit saved since (the live settings are read again). */
+  private configWarnings(): string[] {
+    return [...new Set([...this.config.configWarnings, ...this.config.login.current().warnings])]
+  }
+
   /** The effective policy, where each value comes from, and the newest audit entries. */
   policyReport(opts: { auditLimit?: number; viewerSession?: string } = {}): Record<string, unknown> {
     this.refreshPolicy()
@@ -632,7 +642,7 @@ export class BrowserService {
       ...this.policyStore.warning ? { warning: this.policyStore.warning } : {},
       allowPrivateHosts: this.config.allowPrivateHosts,
       authDir: this.config.authDir,
-      ...this.config.configWarnings.length ? { configWarnings: this.config.configWarnings } : {},
+      ...this.configWarnings().length ? { configWarnings: this.configWarnings() } : {},
       authProfiles: profiles,
       removedByOverlay: Object.entries(overlay.authProfiles).filter(([, entry]) => entry === null).map(([id]) => id).sort(),
       usagePolicy: Object.fromEntries(Object.entries(effective.usagePolicy).map(([key, value]) => [key, { value, baseline: baseline.usagePolicy[key], overridden: Object.hasOwn(overlay.usagePolicy, key) }])),
@@ -1236,6 +1246,20 @@ export class BrowserService {
     }
     return schedule(() => runOpencli(args, { ...opts, signal: opts.signal }))
   }
+
+  // ── OpenCLI login profiles ───────────────────────────────────────────────────
+
+  /** The configured login profiles with their connection and last-seen states. Answers with the service or OpenCLI off (connected is then `unknown`). */
+  loginProfiles(): Promise<LoginProfilesView> { return this.login.view() }
+
+  /** The login profile a platform search should run in, or undefined when none is configured. Synchronous, no I/O. */
+  loginProfileFor(input: { platform: string }): { id: string; label: string; opencliProfile?: string } | undefined { return this.login.profileFor(input) }
+
+  /** Record what a search found for a login profile. Synchronous, never throws, ignores unknown profiles and bad input. */
+  reportLoginOutcome(input: { profile: string; platform: string; action: LoginAction; outcome: LoginOutcome; code?: string }): void { this.login.report(input) }
+
+  /** The settings card's "check": runs `whoami` for one platform of one login profile, only when the user asks. */
+  loginCheck(input: { profile: string; platform: string }): Promise<LoginCheckResult> { return this.login.check(input) }
 
   opencliDoctor(signal?: AbortSignal): Promise<CliResult> {
     return this.opencli(['doctor'], { timeoutMs: 30_000, signal })
@@ -2372,7 +2396,7 @@ export class BrowserService {
     // OpenCLI is optional (it is not a dependency of this package), so its absence is reported as a hint, not a warning.
     // A version this plugin does not support is a warning: it is installed and enabled, and every opencli.* action refuses it.
     if (this.config.opencliEnabled && support.state === 'unsupported') runtimeWarnings.push(support.message)
-    runtimeWarnings.push(...this.config.configWarnings)
+    runtimeWarnings.push(...this.configWarnings())
     this.refreshPolicy()
     if (this.policyStore.warning) runtimeWarnings.push(this.policyStore.warning)
     return {
@@ -2443,6 +2467,7 @@ export class BrowserService {
     this.journals.clear()
     // A write-back that is retrying a rename is bounded by RENAME_RETRY_BUDGET_MS, so this cannot hang.
     await Promise.allSettled([...this.pendingWriteBacks])
+    await this.login.close()
     const b = this.browser
     this.browser = undefined
     this.launching = undefined

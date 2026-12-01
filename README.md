@@ -135,6 +135,7 @@ read_image({"file_path":"<上一步返回的 path>"})
 | `browserRuntime` | `playwright` | `patchright`：仅 Chromium，对自动化检测更友好 |
 | `opencliEnabled` | `true` | OpenCLI 总开关；没装 OpenCLI 时只是 `opencli.*` 不可用 |
 | `authProfiles` / `defaultAuthProfile` | 空 | 按域名限定的登录态（`allowedDomains`、`storageStatePath`、`persistState`） |
+| `loginProfiles` / `defaultLoginProfile` | 空 | OpenCLI 登录 profile：平台搜索按平台选 Chrome profile（`label`、`opencliProfile`、`platforms`）；留空即关闭，见 [登录态复用与 OpenCLI](https://github.com/anweat/dsh-browser/blob/master/docs/guide/login-and-opencli.md#opencli-登录-profile) |
 | `allowPrivateHosts` | `false` | 允许 agent 把 localhost / 内网地址写进登录域名 |
 | `downloadDir` / `downloadMaxBytes` | `$DSH_HOME/data/browser/downloads` / 100 MiB | 下载目录与单个文件上限 |
 

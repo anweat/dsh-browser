@@ -13,7 +13,7 @@ test('every default-value field of the schema is a property, and none is listed 
   assert.equal(new Set(properties).size, properties.length)
   for (const key of properties) assert.ok(dict[key], `${key} is a Config field`)
   const switches = ['enabled', 'automationMode', 'toolSurface', 'opencliEnabled']
-  const policies = ['usagePolicy', 'automationAssets', 'prompts', 'authProfiles', 'rulePacks']
+  const policies = ['usagePolicy', 'automationAssets', 'prompts', 'authProfiles', 'rulePacks', 'loginProfiles', 'defaultLoginProfile']
   const misplaced = ['viewport', 'proxy', 'contextOptions', 'download', 'downloads']
   const everything = Object.keys(dict).filter(key => ![...switches, ...policies, ...misplaced].includes(key))
   assert.deepEqual(properties.toSorted(), everything.toSorted(), 'the properties are exactly the fields that are neither switches nor policies')

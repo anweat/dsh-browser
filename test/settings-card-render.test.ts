@@ -96,7 +96,7 @@ test('every public config field has exactly one entry in the card: a control, or
     // Nothing on the card points at a field the schema does not have (the properties text is a mirror, not a field).
     for (const id of controls.filter(id => id !== 'properties')) assert.ok(publicFields.includes(id), `control ${id} is not a config field`)
     for (const id of notes) assert.ok(publicFields.includes(id), `note ${id} is not a config field`)
-    for (const field of ['enabled', 'automationMode', 'toolSurface', 'opencliEnabled', 'browserRuntime', 'channel', 'headless', 'maxSessions', 'args', 'viewportMode', 'viewportWidth', 'viewportHeight', 'userAgent', 'locale', 'timezoneId', 'proxyServer', 'proxyBypass', 'downloadDir', 'downloadMaxBytes', 'usagePolicy', 'automationAssets', 'authProfiles', 'defaultAuthProfile', 'allowPrivateHosts', 'storageStatePath', 'prompts']) assert.ok(controls.includes(field), `${field} is a control`)
+    for (const field of ['enabled', 'automationMode', 'toolSurface', 'opencliEnabled', 'browserRuntime', 'channel', 'headless', 'maxSessions', 'args', 'viewportMode', 'viewportWidth', 'viewportHeight', 'userAgent', 'locale', 'timezoneId', 'proxyServer', 'proxyBypass', 'downloadDir', 'downloadMaxBytes', 'usagePolicy', 'automationAssets', 'authProfiles', 'defaultAuthProfile', 'loginProfiles', 'defaultLoginProfile', 'allowPrivateHosts', 'storageStatePath', 'prompts']) assert.ok(controls.includes(field), `${field} is a control`)
     assert.ok(notes.includes('rulePacks'), 'rulePacks has a note')
     assert.ok(!controls.includes('rulePacks'))
     assert.equal(html.includes(locale === 'zh' ? '配置文件' : 'config file'), true, 'the note says where to edit')
@@ -277,4 +277,58 @@ test('the status summary says when no browser can launch (a warning), when a sys
   assert.match(noOpencli, />OpenCLI not installed</)
   // Switched off in the settings: the badge says off, not "not installed".
   assert.match(renderCard!({ fieldTexts: { opencliEnabled: 'false' }, runtime: { ...found, opencli: { enabled: false, installed: false } } }).html, /OpenCLI off/)
+})
+
+test('the OpenCLI login-profile group: chips, connection, check buttons that lock while running, the answer, and nothing when the plugin cannot answer', (t) => {
+  if (skip) return t.skip(skip)
+  const now = new Date().toISOString()
+  const loginView = {
+    defaultProfile: 'work',
+    profiles: [
+      { id: 'work', label: 'Work', opencliProfile: 'work', platforms: ['zhihu', 'weibo', 'bilibili'], default: true, connected: 'yes', contextId: 'c1', status: [
+        { platform: 'zhihu', action: 'search', state: 'ready', evidence: 'observed', at: now, lastOkAt: now },
+        { platform: 'weibo', action: 'search', state: 'needs_login', evidence: 'checked', at: new Date(Date.now() - 3 * 3600_000).toISOString() },
+      ] },
+      { id: 'home', label: 'Home', platforms: [], default: false, connected: 'unknown', status: [] },
+    ],
+  }
+  const check = (html: string, platform: string) => html.match(new RegExp(`data-dsb-login-platform="work\\.${platform}"[\\s\\S]*?<button[^>]*data-dsb-action="login-check"[^>]*>`))?.[0] ?? ''
+  const disabled = (html: string, platform: string) => /\sdisabled(=|\s|>)/.test(check(html, platform).match(/<button[^>]*>$/)?.[0] ?? '')
+  const words = { en: { ready: 'ready', needs: 'needs login', none: 'not checked', yes: 'connected', no: 'unknown', check: 'Check', checking: 'Checking…' }, zh: { ready: '可用', needs: '需要登录', none: '未检查', yes: '已连接', no: '不知道', check: '检查', checking: '检查中…' } }
+  for (const locale of ['en', 'zh'] as const) {
+    const w = words[locale]
+    const { html, missingKeys } = renderCard!({ locale, loginView, loginChecking: { 'work|weibo': true }, loginAnswers: { 'work|zhihu': { ok: true, state: 'ready', message: 'Logged in on zhihu in "Work".' } } })
+    assert.deepEqual(missingKeys, [])
+    const zhihu = html.match(/data-dsb-login-platform="work\.zhihu"[\s\S]*?<\/button>/)![0]
+    assert.ok(zhihu.includes(w.ready) && zhihu.includes('Logged in on zhihu') && zhihu.includes(w.check), 'a ready chip, its answer and a check button')
+    const weibo = html.match(/data-dsb-login-platform="work\.weibo"[\s\S]*?<\/button>/)![0]
+    assert.ok(weibo.includes(w.needs) && weibo.includes(w.checking) && weibo.includes(locale === 'zh' ? '小时前' : 'h ago'), 'needs login, checked 3 hours ago, check running')
+    assert.ok(html.match(/data-dsb-login-platform="work\.bilibili"[\s\S]*?<\/button>/)![0].includes(w.none), 'a platform with no row is "not checked"')
+    assert.equal(disabled(html, 'weibo'), true, 'the running check is locked')
+    assert.equal(disabled(html, 'zhihu'), false)
+    assert.ok(html.includes('data-dsb-login-status-profile="work"') && html.includes('data-dsb-login-status-profile="home"'))
+    assert.ok(html.includes(w.yes), 'the connection is shown')
+    assert.equal((html.match(/data-dsb-action="login-check"/g) ?? []).length, 3, 'one check button per listed platform')
+    // Without an answer from the plugin there is no status and no check button.
+    const none = renderCard!({ locale })
+    assert.equal(none.html.includes('data-dsb-action="login-check"'), false)
+    assert.deepEqual(none.missingKeys, [])
+    assert.ok(none.html.includes(locale === 'zh' ? '读不到状态' : 'could not be read'))
+    // The staged profile list and the default pick are controls of their own fields.
+    const staged = renderCard!({ locale, values: { loginProfiles: { work: { label: 'Work', platforms: ['zhihu'] } }, defaultLoginProfile: 'work' } })
+    assert.ok(staged.html.includes('data-dsb-login-profiles') && staged.html.includes('data-dsb-item="work"'))
+    assert.deepEqual(fieldsRendered(staged.html).controls.filter(id => id.startsWith('default') || id === 'loginProfiles').sort(), ['defaultAuthProfile', 'defaultLoginProfile', 'loginProfiles'])
+  }
+})
+
+test('login status client: only a reply of the right shape is used', async () => {
+  const { isLoginView, isCheckAnswer } = await import('../src/client/login-status-client.ts')
+  assert.equal(isLoginView({}), false, 'a bridge that answers {} to every endpoint')
+  assert.equal(isLoginView(null), false)
+  assert.equal(isLoginView({ profiles: [{ id: 'a' }] }), false)
+  assert.equal(isLoginView({ profiles: [] }), true)
+  assert.equal(isLoginView({ profiles: [{ id: 'a', platforms: [], status: [], connected: 'maybe' }] }), false)
+  assert.equal(isLoginView({ profiles: [{ id: 'a', platforms: ['x'], status: [], connected: 'no' }] }), true)
+  assert.equal(isCheckAnswer({ ok: true, message: 'x' }), true)
+  assert.equal(isCheckAnswer({}), false)
 })

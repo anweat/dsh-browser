@@ -1,0 +1,191 @@
+/**
+ * What the plugin has seen of each login profile's logins: one row per profile, platform and action, written when a
+ * platform search (through the service's `reportLoginOutcome`) or the user's own "check" button finds something out.
+ *
+ * The file holds states and times only: never an account name, identity, cookie or page text. It lives in the plugin's
+ * data directory as `login-status.json`, is written atomically (temporary file, then rename; on Windows the rename is
+ * retried like the login state files), and a write that fails is logged and never reaches the caller.
+ * @module dsh-browser/login-status
+ */
+
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import { renameWithRetry, type WriteIo } from './auth-state.ts'
+
+export type LoginAction = 'search'
+export type LoginState = 'ready' | 'needs_login' | 'unverified' | 'blocked' | 'unknown'
+export type LoginOutcome = 'ok' | 'needs_login' | 'empty_unconfirmed' | 'blocked' | 'rate_limited' | 'profile_disconnected' | 'error'
+
+export interface LoginStatusRow {
+  platform: string
+  action: LoginAction
+  state: LoginState
+  /** `observed`: a real search saw it; `checked`: the user pressed "check". */
+  evidence: 'observed' | 'checked'
+  at: string
+  lastOkAt?: string
+  code?: string
+}
+
+export const LOGIN_OUTCOMES: readonly LoginOutcome[] = ['ok', 'needs_login', 'empty_unconfirmed', 'blocked', 'rate_limited', 'profile_disconnected', 'error']
+export const LOGIN_ACTIONS: readonly LoginAction[] = ['search']
+export const MAX_STATUS_ROWS = 2000
+const WRITE_DELAY_MS = 200
+
+interface StoredRow extends LoginStatusRow { profile: string }
+
+const keyOf = (profile: string, platform: string, action: string) => `${profile}|${platform}|${action}`
+
+/** What an outcome does to the state: `undefined` = keep the previous state (unknown if there is none). */
+const OUTCOME_STATE: Record<LoginOutcome, LoginState | undefined | null> = {
+  ok: 'ready', needs_login: 'needs_login', empty_unconfirmed: 'unverified', blocked: 'blocked',
+  rate_limited: undefined, error: undefined,
+  // Connectivity is shown from the daemon, not remembered here.
+  profile_disconnected: null,
+}
+
+const SHORT = /^[A-Za-z0-9_.:-]{1,64}$/
+const STATES: readonly LoginState[] = ['ready', 'needs_login', 'unverified', 'blocked', 'unknown']
+
+export interface LoginStatusStoreOptions {
+  file: string
+  now?: () => Date
+  log?: (message: string) => void
+  maxRows?: number
+  io?: WriteIo
+  /** 0 writes at once (tests); the default debounces bursts of outcomes into one write. */
+  delayMs?: number
+}
+
+export class LoginStatusStore {
+  private readonly rows = new Map<string, StoredRow>()
+  private timer?: ReturnType<typeof setTimeout>
+  private writing: Promise<void> = Promise.resolve()
+  private dirty = false
+  private badKept = false
+
+  constructor(private readonly options: LoginStatusStoreOptions) { this.load() }
+
+  private now(): string { return (this.options.now?.() ?? new Date()).toISOString() }
+  private log(message: string): void { try { this.options.log?.(message) } catch { /* logging never throws */ } }
+
+  private load(): void {
+    let text: string
+    try { text = fs.readFileSync(this.options.file, 'utf8') } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') this.log(`login status file could not be read (${String((error as NodeJS.ErrnoException)?.code ?? 'error')}); starting empty`)
+      return
+    }
+    try {
+      const parsed = JSON.parse(text) as unknown
+      const list = (parsed as { rows?: unknown })?.rows
+      if (!parsed || typeof parsed !== 'object' || !Array.isArray(list)) throw new Error('not a login status file')
+      for (const raw of list) {
+        const row = cleanRow(raw)
+        if (row) this.rows.set(keyOf(row.profile, row.platform, row.action), row)
+      }
+    } catch {
+      this.rows.clear()
+      this.keepBad()
+      this.log('login status file is not valid and was set aside as .bad; starting empty')
+    }
+  }
+
+  /** Keep the corrupt file once as `.bad` (a second corrupt file does not replace the first). */
+  private keepBad(): void {
+    if (this.badKept) return
+    this.badKept = true
+    const bad = this.options.file + '.bad'
+    try { if (!fs.existsSync(bad)) fs.copyFileSync(this.options.file, bad) } catch { /* best effort */ }
+  }
+
+  /** Record what one operation found. Unknown input is ignored; this never throws. */
+  report(input: { profile: string; platform: string; action: LoginAction; outcome: LoginOutcome; code?: string }, evidence: 'observed' | 'checked' = 'observed'): void {
+    try {
+      const { profile, platform, action, outcome } = input
+      if (typeof profile !== 'string' || typeof platform !== 'string' || !LOGIN_ACTIONS.includes(action) || !LOGIN_OUTCOMES.includes(outcome)) return
+      if (!profile || !platform) return
+      const next = OUTCOME_STATE[outcome]
+      if (next === null) return
+      const key = keyOf(profile, platform, action)
+      const before = this.rows.get(key)
+      const at = this.now()
+      const code = typeof input.code === 'string' && SHORT.test(input.code) ? input.code : undefined
+      const state: LoginState = next ?? before?.state ?? 'unknown'
+      const row: StoredRow = {
+        profile, platform, action, state, evidence, at,
+        ...next === 'ready' ? { lastOkAt: at } : before?.lastOkAt ? { lastOkAt: before.lastOkAt } : {},
+        ...code ? { code } : {},
+      }
+      this.rows.set(key, row)
+      this.trim()
+      this.schedule()
+    } catch (error) { this.log(`login status was not recorded: ${String(error instanceof Error ? error.message : error).slice(0, 200)}`) }
+  }
+
+  private trim(): void {
+    const max = this.options.maxRows ?? MAX_STATUS_ROWS
+    if (this.rows.size <= max) return
+    const oldest = [...this.rows.entries()].sort(([, a], [, b]) => a.at.localeCompare(b.at))
+    for (const [key] of oldest.slice(0, this.rows.size - max)) this.rows.delete(key)
+  }
+
+  /** The rows of one profile, newest platform order as stored (callers sort for display). */
+  rowsFor(profile: string): LoginStatusRow[] {
+    return [...this.rows.values()].filter(row => row.profile === profile).map(({ profile: _profile, ...row }) => row)
+      .sort((a, b) => a.platform.localeCompare(b.platform) || a.action.localeCompare(b.action))
+  }
+
+  size(): number { return this.rows.size }
+
+  private schedule(): void {
+    this.dirty = true
+    if (this.timer) return
+    const delay = this.options.delayMs ?? WRITE_DELAY_MS
+    this.timer = setTimeout(() => { this.timer = undefined; void this.flush() }, delay)
+    this.timer.unref?.()
+  }
+
+  /** Write now (serialized after any write in flight). Resolves when the file is up to date; never rejects. */
+  flush(): Promise<void> {
+    if (this.timer) { clearTimeout(this.timer); this.timer = undefined }
+    this.writing = this.writing.then(() => this.write()).catch(() => {})
+    return this.writing
+  }
+
+  private async write(): Promise<void> {
+    if (!this.dirty) return
+    this.dirty = false
+    const file = this.options.file
+    const temporary = file + '.tmp-' + crypto.randomUUID().slice(0, 8)
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+      const rows = [...this.rows.values()].sort((a, b) => a.profile.localeCompare(b.profile) || a.platform.localeCompare(b.platform) || a.action.localeCompare(b.action))
+      fs.writeFileSync(temporary, JSON.stringify({ version: 1, rows }, null, 2), { encoding: 'utf8', mode: 0o600 })
+      await renameWithRetry(temporary, file, this.options.io ?? {})
+    } catch (error) {
+      this.dirty = true
+      try { fs.rmSync(temporary, { force: true }) } catch { /* best effort */ }
+      this.log(`login status could not be written (${String((error as NodeJS.ErrnoException)?.code ?? 'error')}); it is kept in memory`)
+    }
+  }
+
+  /** Stop the debounce timer and write what is pending. */
+  async close(): Promise<void> {
+    await this.flush()
+  }
+}
+
+function cleanRow(raw: unknown): StoredRow | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const row = raw as Record<string, unknown>
+  const text = (value: unknown, max = 64) => typeof value === 'string' && value.length >= 1 && value.length <= max ? value : undefined
+  const profile = text(row.profile, 32), platform = text(row.platform, 32)
+  const at = text(row.at, 40)
+  if (!profile || !platform || !at || Number.isNaN(Date.parse(at))) return undefined
+  if (!LOGIN_ACTIONS.includes(row.action as LoginAction) || !STATES.includes(row.state as LoginState)) return undefined
+  if (row.evidence !== 'observed' && row.evidence !== 'checked') return undefined
+  const lastOkAt = text(row.lastOkAt, 40)
+  const code = typeof row.code === 'string' && SHORT.test(row.code) ? row.code : undefined
+  return { profile, platform, action: row.action as LoginAction, state: row.state as LoginState, evidence: row.evidence, at, ...lastOkAt && !Number.isNaN(Date.parse(lastOkAt)) ? { lastOkAt } : {}, ...code ? { code } : {} }
+}

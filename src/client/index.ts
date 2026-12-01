@@ -3,6 +3,8 @@ import type { Context } from './context-types.ts'
 import { BrowserSettingsController, type BrowserCardState } from './form.ts'
 import type { PromptExtraKind, PromptExtraValue, PromptTextFieldId } from './prompts-form.ts'
 import type { AuthProfileEntry } from './auth-profiles-form.ts'
+import type { LoginProfileEntry } from './login-profiles-form.ts'
+import { LoginStatusController, type LoginStatusState } from './login-status-client.ts'
 import type { PolicyFieldName } from './policy-fields.ts'
 import { PromptsStatusController, type PromptsStatusState } from './prompts-status-client.ts'
 import { PolicyStatusController, type PolicyStatusState } from './policy-status-client.ts'
@@ -44,6 +46,13 @@ export type BrowserSettingsCardProps = PropsLocale<typeof NS> & {
   /** The login-profile list: add or replace one profile, or remove one, in the staged configuration. */
   saveAuthProfile: (id: string, entry: AuthProfileEntry) => void
   removeAuthProfile: (id: string) => void
+  /** The OpenCLI login-profile list: add or replace one profile, or remove one, in the staged configuration. */
+  saveLoginProfile: (id: string, entry: LoginProfileEntry) => void
+  removeLoginProfile: (id: string) => void
+  /** What the plugin has seen of each login profile (connection, states), and the user's own check of one platform. */
+  useLoginStatus: <R>(selector: (snapshot: LoginStatusState) => R) => R
+  refreshLoginStatus: () => void
+  checkLogin: (profile: string, platform: string) => Promise<void>
   usePromptsStatus: <R>(selector: (snapshot: PromptsStatusState) => R) => R
   refreshPromptsStatus: () => void
   exportPromptDefaults: () => Promise<void>
@@ -92,9 +101,11 @@ export function apply(ctx: Context): void {
   // The form compares prompt text with the plugin's own default text, which the prompts controller loads.
   const controller = new BrowserSettingsController(ctx.configForms.get<Record<string, unknown>>(SETTINGS_NAMESPACE), () => prompts.promptDefaults())
   const policy = new PolicyStatusController((ctx as unknown as { connection: { rpc: ClientConnectionRpc } }).connection.rpc)
+  const login = new LoginStatusController(rpc)
   ctx.effect(() => () => controller.dispose(), 'dsh-browser: settings controller')
   ctx.effect(() => () => prompts.dispose(), 'dsh-browser: prompts status controller')
   ctx.effect(() => () => policy.dispose(), 'dsh-browser: policy status controller')
+  ctx.effect(() => () => login.dispose(), 'dsh-browser: login status controller')
   ctx.effect(() => () => assets.dispose(), 'dsh-browser: automation assets controller')
 
   // External bundles own their keyed configuration on the bundle's detail
@@ -108,7 +119,8 @@ export function apply(ctx: Context): void {
           const assetProps = assets.inject()
           const promptsProps = prompts.inject()
           const policyProps = policy.inject()
-          return { ...settingsProps, ...assetProps, ...promptsProps, ...policyProps, hooks: { ...settingsProps.hooks, ...assetProps.hooks, ...promptsProps.hooks, ...policyProps.hooks } }
+          const loginProps = login.inject()
+          return { ...settingsProps, ...assetProps, ...promptsProps, ...policyProps, ...loginProps, hooks: { ...settingsProps.hooks, ...assetProps.hooks, ...promptsProps.hooks, ...policyProps.hooks, ...loginProps.hooks } }
         },
       }, SettingsCard))), 'dsh-browser: settings page')
 }
