@@ -143,11 +143,18 @@ export function rateFor(routing: ResolvedLoginRouting, platform: string): SiteRa
 /** How long a "needs login" seen by a search or a check keeps a candidate out of the plan. */
 export const NEEDS_LOGIN_SKIP_MS = 6 * 3_600_000
 
+/** A "unknown" or "unverified" state is looked at again by a quick check after this long. */
+export const PROBE_RECHECK_MS = 30 * 60_000
+/** A search that worked this recently makes a quick check pointless. */
+export const PROBE_FRESH_OK_MS = 24 * 3_600_000
+
 export interface LoginPlanCandidate {
   id: string
   label: string
   opencliProfile?: string
   skip?: { reason: 'disconnected' | 'needs_login'; since?: string }
+  /** The caller should run `loginProbe` for this candidate before searching (never set together with `skip`). */
+  probe?: true
 }
 
 export interface LoginPlan {
@@ -169,8 +176,24 @@ export interface PlanFacts {
   modelScope?: unknown
   connected: (profile: string) => Connected
   /** The state a search or check last saw for (profile, platform, search). */
-  lastSearch: (profile: string) => { state: string; at: string } | undefined
+  lastSearch: (profile: string) => { state: string; at: string; lastOkAt?: string; probedAt?: string } | undefined
   now: number
+  /** Whether a quick check can be asked for at all: OpenCLI is on and the site is not known (this run) to have no quick check. */
+  probeable?: boolean
+}
+
+/** Whether a candidate with this last-seen row should be quick-checked before a search. */
+export function needsProbe(seen: { state: string; at: string; lastOkAt?: string; probedAt?: string } | undefined, now: number): boolean {
+  const age = (iso: string | undefined) => { const at = iso ? Date.parse(iso) : NaN; return Number.isNaN(at) ? Infinity : now - at }
+  // Nothing is known: look.
+  if (!seen) return true
+  // A search that worked within the day: no need.
+  if (age(seen.lastOkAt) <= PROBE_FRESH_OK_MS) return false
+  if (seen.state === 'unknown' || seen.state === 'unverified') return age(seen.probedAt) > PROBE_RECHECK_MS
+  // The skip window of a "needs login" has passed: ask cheaply instead of paying for a full search.
+  if (seen.state === 'needs_login') return age(seen.at) > NEEDS_LOGIN_SKIP_MS
+  // ready: the cookies were seen to work; blocked: a quick check cannot say anything about it.
+  return false
 }
 
 export function buildLoginPlan(facts: PlanFacts): LoginPlan {
@@ -223,6 +246,7 @@ export function buildLoginPlan(facts: PlanFacts): LoginPlan {
       const seen = facts.lastSearch(id)
       const at = seen ? Date.parse(seen.at) : NaN
       if (seen && seen.state === 'needs_login' && !Number.isNaN(at) && facts.now - at <= NEEDS_LOGIN_SKIP_MS) candidate.skip = { reason: 'needs_login', since: seen.at }
+      else if (facts.probeable && needsProbe(seen, facts.now)) candidate.probe = true
     }
     return candidate
   })

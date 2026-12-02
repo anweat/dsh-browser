@@ -3,7 +3,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ConnectionRpcHandler } from '@deepseek-ai/dsh-client-connection'
 import { ActivationRefusedError, type AutomationAsset, type AutomationAssetStatus, type AutomationAssetStore } from './automation-assets.ts'
-import type { BrowserService } from './browser-service.ts'
+import { CARD_OPEN_LOGIN, type BrowserService } from './browser-service.ts'
 import { executeAutomationAsset, executeDraftInputSets } from './automation-execution.ts'
 import { convertV1ToV2Draft } from './automation-convert.ts'
 import { promptsDumpText } from './prompts.ts'
@@ -153,6 +153,8 @@ export function registerAutomationAssetRpc(ctx: Context, store: AutomationAssetS
           // OpenCLI login profiles: the view (profiles, connection, last-seen states) and the user's own "check" of one platform.
           case 'loginProfiles': value = await service.loginProfiles(); break
           case 'loginCheck': value = await service.loginCheck({ profile: stringField(payload, 'profile'), platform: stringField(payload, 'platform') }); break
+          // The user's "open login page" button. Card only: there is no service method or agent action for it.
+          case 'loginOpen': value = await service[CARD_OPEN_LOGIN]({ profile: stringField(payload, 'profile'), platform: stringField(payload, 'platform') }); break
           case 'policyReset': {
             const scope = payload.scope
             if (scope !== 'all' && scope !== 'usagePolicy' && scope !== 'authProfile') throw new Error('scope must be all, usagePolicy or authProfile')

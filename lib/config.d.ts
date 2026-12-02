@@ -13,6 +13,7 @@ import { type ContextOptions, type ViewportMode } from './context-options.ts';
 import { MAX_DOWNLOAD_BYTES_LIMIT } from './config-rules.ts';
 import { type LoginProfileConfig, type ResolvedLoginProfiles } from './login-profiles.ts';
 import { type ResolvedLoginRouting } from './login-routing.ts';
+import { type ResolvedLoginHelpConfig } from './login-help.ts';
 export { MAX_DOWNLOAD_BYTES_LIMIT };
 /** Schema keys that are not settings (see {@link MISPLACED_KEYS}); the settings card has no control for them. */
 export declare const MISPLACED_CONFIG_KEYS: readonly string[];
@@ -84,6 +85,15 @@ export interface Config {
     warmTabs?: {
         enabled?: boolean;
         idleSeconds?: number;
+    };
+    /** Per platform: the login and register addresses to show (https only); a field left out uses the built-in address. */
+    loginPages?: Record<string, {
+        loginUrl?: string;
+        registerUrl?: string;
+    }>;
+    /** Login suggestions: `muted` lists platforms the user does not want to be reminded to log in to. */
+    loginSuggestions?: {
+        muted?: string[];
     };
     /** Domain-scoped, hash-pinned browser enhancement packs. */
     rulePacks?: Record<string, RulePackConfig>;
@@ -169,6 +179,10 @@ export interface ResolvedConfig {
     /** Live view of `loginStrategies`, `loginScope`, `siteRates` and `warmTabs`, checked against the current login profiles. */
     routing: {
         current(): ResolvedLoginRouting;
+    };
+    /** Live view of `loginPages` and `loginSuggestions`. */
+    help: {
+        current(): ResolvedLoginHelpConfig;
     };
     rulePacks: Record<string, RulePackConfig>;
     executablePath?: string;

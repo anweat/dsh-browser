@@ -17,6 +17,7 @@ import { VIEWPORT_LIMITS, VIEWPORT_MODES, configProblem, resolveContextDefaults,
 import { MAX_DOWNLOAD_BYTES_LIMIT, checkAbsoluteDirectory } from './config-rules.ts'
 import { resolveLoginProfiles, type LoginProfileConfig, type ResolvedLoginProfiles } from './login-profiles.ts'
 import { resolveLoginRouting, type ResolvedLoginRouting } from './login-routing.ts'
+import { resolveLoginHelpConfig, type ResolvedLoginHelpConfig } from './login-help.ts'
 export { MAX_DOWNLOAD_BYTES_LIMIT }
 
 /** Schema keys that are not settings (see {@link MISPLACED_KEYS}); the settings card has no control for them. */
@@ -75,6 +76,10 @@ export interface Config {
   siteRates?: Record<string, { minIntervalMs: number; maxIntervalMs?: number }>
   /** Warm tabs: keep an OpenCLI site tab between searches, and release it after `idleSeconds` without a search. */
   warmTabs?: { enabled?: boolean; idleSeconds?: number }
+  /** Per platform: the login and register addresses to show (https only); a field left out uses the built-in address. */
+  loginPages?: Record<string, { loginUrl?: string; registerUrl?: string }>
+  /** Login suggestions: `muted` lists platforms the user does not want to be reminded to log in to. */
+  loginSuggestions?: { muted?: string[] }
   /** Domain-scoped, hash-pinned browser enhancement packs. */
   rulePacks?: Record<string, RulePackConfig>
   /** Explicit browser executable path override (rare). */
@@ -186,6 +191,13 @@ export const Config = z.object({
     enabled: z.boolean().default(true),
     idleSeconds: z.number().default(300),
   }).description('Keep an OpenCLI site tab between searches and release it after idleSeconds (30 to 3600) without a search').volatile(),
+  loginPages: z.dict(z.object({
+    loginUrl: z.string(),
+    registerUrl: z.string(),
+  })).description('Per platform: { loginUrl, registerUrl } (https, at most 300 characters each) shown in login help; a field left out uses the built-in address (not verified one by one)').volatile(),
+  loginSuggestions: z.object({
+    muted: z.array(z.string()).default([]),
+  }).description('{ muted: [platform ids] }: platforms for which login suggestions are not given').volatile(),
   rulePacks: z.dict(z.object({
     matches: z.array(z.string()).default([]),
     initScriptPath: z.string(),
@@ -296,6 +308,8 @@ export interface ResolvedConfig {
   login: { current(): ResolvedLoginProfiles }
   /** Live view of `loginStrategies`, `loginScope`, `siteRates` and `warmTabs`, checked against the current login profiles. */
   routing: { current(): ResolvedLoginRouting }
+  /** Live view of `loginPages` and `loginSuggestions`. */
+  help: { current(): ResolvedLoginHelpConfig }
   rulePacks: Record<string, RulePackConfig>
   executablePath?: string
   opencliEnabled: boolean
@@ -433,6 +447,10 @@ export function resolveConfig(config: Config): ResolvedConfig {
   const routing = routingReader()
   let routingKey = JSON.stringify([routingInput(), Object.keys(login.profiles)])
   let routingLast = routing
+  const helpReader = (): ResolvedLoginHelpConfig => resolveLoginHelpConfig(optional<unknown>('loginPages'), optional<unknown>('loginSuggestions'))
+  const help = helpReader()
+  let helpKey = JSON.stringify([optional('loginPages'), optional('loginSuggestions')])
+  let helpLast = help
   const context = resolveContextDefaults({
     viewportMode: optional('viewportMode'),
     viewportWidth: optional('viewportWidth'),
@@ -468,7 +486,7 @@ export function resolveConfig(config: Config): ResolvedConfig {
       return { dataDir, authDir: path.join(dataDir, 'auth'), policyOverlayFile: path.join(dataDir, 'policy-overlay.json'), loginStatusFile: path.join(dataDir, 'login-status.json') }
     })(),
     contextDefaults: context.options,
-    configWarnings: [...warnings, ...context.warnings, ...login.warnings, ...routing.warnings],
+    configWarnings: [...warnings, ...context.warnings, ...login.warnings, ...routing.warnings, ...help.warnings],
     login: { current: loginCurrent },
     routing: {
       current() {
@@ -477,6 +495,13 @@ export function resolveConfig(config: Config): ResolvedConfig {
         const key = JSON.stringify([routingInput(), ids])
         if (key !== routingKey) { routingKey = key; routingLast = resolveLoginRouting(routingInput(), ids) }
         return routingLast
+      },
+    },
+    help: {
+      current() {
+        const key = JSON.stringify([optional('loginPages'), optional('loginSuggestions')])
+        if (key !== helpKey) { helpKey = key; helpLast = helpReader() }
+        return helpLast
       },
     },
     verbose: read('verbose', false),

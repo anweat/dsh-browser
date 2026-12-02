@@ -21,6 +21,12 @@ interface Run {
 }
 /** `logged_in` of a whoami answer: 1.8 prints a bare object or an array of one row, 2.x wraps it as `{ok:true,data}`. undefined = no such field. */
 export declare function loggedInOf(stdout: string): boolean | undefined;
+/** 1.8 prints a failure as YAML on stderr (`error:\n  code: X\n  message: Y`); this reads those two fields, tolerantly. */
+export declare function yamlFailure(text: string): {
+    code?: string;
+    message?: string;
+};
+export declare const SAFE_CODE: RegExp;
 /** Classify one finished `whoami` run. */
 export declare function interpretWhoami(run: Run): WhoamiVerdict;
 export {};

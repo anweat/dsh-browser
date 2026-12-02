@@ -278,9 +278,9 @@ test('check: the five result kinds, in the OpenCLI 1.8 (YAML on stderr) and 2.x 
 
 // -- the service -----------------------------------------------------------------------------------------------------
 
-function service(opts: { profiles?: unknown; default?: string; enabled?: boolean; opencli?: boolean; daemon?: unknown; aliases?: any } = {}) {
+function service(opts: { profiles?: unknown; default?: string; enabled?: boolean; opencli?: boolean; daemon?: unknown; aliases?: any; strategies?: unknown } = {}) {
   const dir = tmp()
-  const config = resolveConfig({ browserDataDir: dir, enabled: opts.enabled ?? true, opencliEnabled: opts.opencli ?? true, loginProfiles: 'profiles' in opts ? opts.profiles : two, ...opts.default ? { defaultLoginProfile: opts.default } : {} } as never)
+  const config = resolveConfig({ browserDataDir: dir, enabled: opts.enabled ?? true, opencliEnabled: opts.opencli ?? true, loginProfiles: 'profiles' in opts ? opts.profiles : two, ...opts.default ? { defaultLoginProfile: opts.default } : {}, ...opts.strategies ? { loginStrategies: opts.strategies } : {} } as never)
   const fetched: string[] = []
   const svc = new BrowserService(config, { login: {
     writeDelayMs: 0, log: () => {}, aliases: () => opts.aliases ?? { aliases: { work: 'ctx-1' }, defaultContextId: 'ctx-2' },
@@ -384,6 +384,16 @@ test('check: needs login is stored; not connected, unsupported and refused chang
   assert.equal(t.calls.length, calls, 'a refused check runs nothing')
 })
 
+test('check: a platform a strategy names the profile for is checked like a listed one; a strategy for another profile does not count', { timeout: 20_000 }, async () => {
+  const t = service({ strategies: { xiaohongshu: { mode: 'failover', profiles: ['work', 'home'] }, douban: { mode: 'fixed', profiles: ['home'] } } })
+  const checked = await t.svc.loginCheck({ profile: 'work', platform: 'xiaohongshu' })
+  assert.notEqual(checked.result, 'refused')
+  assert.deepEqual(t.calls.at(-1)!.args, ['--profile', 'work', 'xiaohongshu', 'whoami', '-f', 'json'])
+  const calls = t.calls.length
+  assert.equal((await t.svc.loginCheck({ profile: 'work', platform: 'douban' })).result, 'refused')
+  assert.equal(t.calls.length, calls)
+})
+
 test('check: a runner that throws is reported, not thrown; and there is no agent action for it', async () => {
   const t = service()
   ;(t.svc as any).opencli = async () => { throw new Error('spawn failed') }
@@ -403,7 +413,7 @@ test('rpc: loginProfiles and loginCheck answer with the shapes the card reads', 
   const call = (endpoint: string, payload: unknown = {}) => handler(endpoint, payload, new AbortController().signal, { id: 'p', ctx: {}, dispose: async () => {} }) as Promise<{ ok: boolean; value?: any; error?: any }>
   const view = await call('loginProfiles')
   assert.equal(view.ok, true)
-  assert.deepEqual(Object.keys(view.value.profiles[0]).sort(), ['connected', 'contextId', 'default', 'id', 'label', 'platforms', 'status', 'strategyPlatforms'])
+  assert.deepEqual(Object.keys(view.value.profiles[0]).sort(), ['connected', 'contextId', 'default', 'help', 'id', 'label', 'platforms', 'status', 'strategyPlatforms'])
   t.answer(run(0, JSON.stringify({ logged_in: true })))
   const ok = await call('loginCheck', { profile: 'work', platform: 'zhihu' })
   assert.deepEqual([ok.ok, ok.value.ok, ok.value.state, typeof ok.value.message], [true, true, 'ready', 'string'])

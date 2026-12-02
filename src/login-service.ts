@@ -10,21 +10,38 @@
 import type { ResolvedConfig } from './config.ts'
 import type { CliResult } from './deps.ts'
 import { LOGIN_PLATFORM_ID } from './config-rules.ts'
-import { DaemonReader, connectivityOf, readAliasFile, type AliasFile, type Connected, type FetchLike } from './login-connectivity.ts'
+import { DaemonReader, connectivityOf, readAliasFile, resolveContextId, type AliasFile, type Connected, type FetchLike } from './login-connectivity.ts'
 import { interpretWhoami } from './login-check.ts'
+import { buildLoginHelp, type LoginHelp } from './login-help.ts'
+import { interpretAuthStatus } from './login-probe.ts'
 import { pickLoginProfile } from './login-profiles.ts'
 import { buildLoginPlan, rateFor, type LoginPlan } from './login-routing.ts'
-import { SiteTurns, type SiteTurn, type TurnClock } from './site-turns.ts'
-import { WarmTabs } from './warm-tabs.ts'
+import { SiteTurns, realClock, type SiteTurn, type TurnClock } from './site-turns.ts'
+import { WarmTabs, postDaemonCommand, siteOf } from './warm-tabs.ts'
 import { LoginStatusStore, type LoginAction, type LoginOutcome, type LoginStatusRow } from './login-status.ts'
 
 export type { LoginPlan, LoginPlanCandidate } from './login-routing.ts'
 export type { SiteTurn } from './site-turns.ts'
+export type { LoginHelp } from './login-help.ts'
+export type { ProbeResult } from './login-probe.ts'
 
 /** A cached daemon read older than this is treated as cold by `loginPlan` (a long-gone "not connected" must not skip a profile). */
 const PLAN_CACHE_MAX_AGE_MS = 120_000
 /** How long `loginPlan` waits for a fresh daemon read. */
 const PLAN_BUDGET_MS = 800
+/** An error code of the daemon that is safe to read and compare (a short token). */
+const SAFE_ERROR_CODE = /^[A-Za-z0-9_.-]{1,64}$/
+/** A platform id that is safe to hand to OpenCLI as a site name: a valid id that cannot be read as an option (`--help`). */
+const siteSafe = (platform: unknown): platform is string => typeof platform === 'string' && LOGIN_PLATFORM_ID.test(platform) && !platform.startsWith('-')
+/** The quick check (`auth status`) before a search: how long it may take in all, queue time included. */
+export const PROBE_TIMEOUT_MS = 10_000
+/** How long the card's "open login page" waits for the person to log in, and how often it asks the quick check meanwhile. */
+export const LOGIN_WAIT_MS = 300_000
+export const LOGIN_POLL_INTERVAL_MS = 3_000
+/** The daemon's `navigate` answers when the page has loaded; a slow site gets this long. */
+const LOGIN_NAVIGATE_TIMEOUT_MS = 30_000
+/** The release of the login window. */
+const LOGIN_RELEASE_TIMEOUT_MS = 3_000
 
 export interface LoginProfileView {
   id: string
@@ -37,6 +54,8 @@ export interface LoginProfileView {
   connected: Connected
   contextId?: string
   status: LoginStatusRow[]
+  /** Per listed or strategy platform: where to log in and whether the card can open the login page (the saved configuration). */
+  help: Record<string, { loginUrl?: string; registerUrl?: string; canOpenLogin: boolean; muted: boolean }>
 }
 
 export interface LoginProfilesView {
@@ -50,6 +69,22 @@ export interface LoginCheckResult {
   state?: 'ready' | 'needs_login'
   result: 'ready' | 'needs_login' | 'not_connected' | 'unsupported' | 'error' | 'refused'
   message: string
+}
+
+/** What `loginProbe` answers: the quick check's verdict, never an identity. */
+export interface LoginProbeResult {
+  result: 'not_logged_in' | 'cookie_present' | 'unknown' | 'unsupported' | 'not_connected' | 'error'
+  message?: string
+}
+
+/** What the card's "open login page" button gets back. */
+export interface LoginOpenResult {
+  ok: boolean
+  result: 'login_complete' | 'opened' | 'timeout' | 'not_connected' | 'unsupported' | 'busy' | 'refused' | 'error'
+  /** In Chinese, for the card. */
+  message: string
+  /** For `unsupported` and `refused`: the address to open by hand, when there is one. */
+  loginUrl?: string
 }
 
 /** Seams for tests; the plugin passes none. */
@@ -75,10 +110,19 @@ export class LoginService {
   private readonly daemon: DaemonReader
   private turns?: SiteTurns
   private warmTabs?: WarmTabs
+  /** Sites whose quick check turned out not to exist (this run only): no later plan asks for a probe for them. */
+  private readonly noQuickCheck = new Set<string>()
+  /** Profiles with an "open login page" waiting for the person (one at a time per profile): what stops it, and when it is over. */
+  private readonly openLogins = new Map<string, { control: AbortController; done: Promise<void> }>()
+  /** Login windows left open for the person (the site has no quick check), released by `close()`. */
+  private readonly keptLogins = new Map<string, { site: string; contextId?: string }>()
+  private loginSeq = 0
+  private closed = false
 
+  /** `run` is the governed OpenCLI path (pacing and the shared concurrency limit apply). */
   constructor(
     private readonly config: ResolvedConfig,
-    private readonly run: (args: string[], opts: { timeoutMs: number }) => Promise<CliResult>,
+    private readonly run: (args: string[], opts: { timeoutMs: number; signal?: AbortSignal }) => Promise<CliResult>,
     private readonly seams: LoginSeams = {},
   ) {
     this.daemon = new DaemonReader({ fetch: seams.fetch, ...seams.now ? { now: () => seams.now!().getTime() } : {} })
@@ -110,6 +154,10 @@ export class LoginService {
         connected: link.connected, ...'contextId' in link && link.contextId ? { contextId: link.contextId } : {},
         // Only rows of platforms the profile lists, or a strategy names it for, are shown; rows of removed ones stay in the file.
         status: this.statusStore().rowsFor(id).filter(row => profile.platforms.includes(row.platform) || strategyPlatforms.includes(row.platform)),
+        help: Object.fromEntries([...new Set([...profile.platforms, ...strategyPlatforms])].map(platform => {
+          const { loginUrl, registerUrl, canOpenLogin, muted } = this.help({ platform, profile: id })
+          return [platform, { ...loginUrl ? { loginUrl } : {}, ...registerUrl ? { registerUrl } : {}, canOpenLogin, muted }]
+        })),
       }
     })
     return { ...resolved.defaultProfile ? { defaultProfile: resolved.defaultProfile } : {}, profiles }
@@ -149,8 +197,227 @@ export class LoginService {
     return buildLoginPlan({
       profiles: resolved, routing, platform, modelScope: input?.scope,
       connected: id => daemon ? connectivityOf(resolved.profiles[id]?.opencliProfile, aliases, daemon).connected : 'unknown',
-      lastSearch: id => this.statusStore().rowsFor(id).find(row => row.platform === platform && row.action === 'search'),
+      lastSearch: id => this.statusStore().rowOf(id, platform, 'search'),
       now: (this.seams.now?.() ?? new Date()).getTime(),
+      probeable: this.opencliOn() && !this.noQuickCheck.has(this.site(platform)),
+    })
+  }
+
+  /** The OpenCLI site name of a platform. */
+  private site(platform: string): string { return (this.seams.siteName ?? siteOf)(platform) }
+
+  /**
+   * The quick check before a search: `opencli [--profile X] auth status --site <site> -f json --timeout 8`, through the
+   * governed path, given 10 seconds in all (waiting for a turn included). Quick mode reads the site's key cookies and
+   * does not navigate. Never throws. See `interpretAuthStatus` for the mapping; the row updates are in
+   * `LoginStatusStore.probed`. No identity is read into the result or stored.
+   */
+  async probe(input: { profile: string; platform: string; signal?: AbortSignal }): Promise<LoginProbeResult> { return this.quickCheck(input, true) }
+
+  /** The quick check; `record: false` asks and answers without touching any status row (the login page's polling). */
+  private async quickCheck(input: { profile: string; platform: string; signal?: AbortSignal }, record: boolean): Promise<LoginProbeResult> {
+    try {
+      const resolved = this.config.login.current()
+      const profile = typeof input?.profile === 'string' && Object.hasOwn(resolved.profiles, input.profile) ? resolved.profiles[input.profile] : undefined
+      if (!profile) return { result: 'error', message: 'unknown login profile' }
+      if (!siteSafe(input.platform)) return { result: 'error', message: 'not a platform id' }
+      if (!this.opencliOn()) return { result: 'error', message: 'OpenCLI is off' }
+      const site = this.site(input.platform)
+      if (this.noQuickCheck.has(site)) return { result: 'unsupported' }
+      const args = [...profile.opencliProfile ? ['--profile', profile.opencliProfile] : [], 'auth', 'status', '--site', site, '-f', 'json', '--timeout', '8']
+      const clock = this.seams.clock ?? realClock
+      const control = new AbortController()
+      const onOuter = () => control.abort()
+      if (input.signal?.aborted) return { result: 'error', message: 'cancelled' }
+      input.signal?.addEventListener('abort', onOuter, { once: true })
+      let timer: unknown
+      let verdict
+      try {
+        const finished = new Promise<'timeout'>(resolve => { timer = clock.setTimeout(() => { control.abort(); resolve('timeout') }, PROBE_TIMEOUT_MS) })
+        const ran = this.run(args, { timeoutMs: PROBE_TIMEOUT_MS, signal: control.signal })
+        ran.catch(() => {})
+        const raced = await Promise.race([ran, finished])
+        verdict = raced === 'timeout' ? { result: 'error' as const, code: 'timeout', message: 'the quick check took too long' } : interpretAuthStatus(raced, site)
+      } catch (error) {
+        verdict = { result: 'error' as const, code: 'run_failed', message: String(error instanceof Error ? error.message : error).slice(0, 200) }
+      } finally {
+        if (timer !== undefined) clock.clearTimeout(timer)
+        input.signal?.removeEventListener('abort', onOuter)
+      }
+      const where = { profile: input.profile, platform: input.platform }
+      switch (verdict.result) {
+        case 'not_logged_in': case 'cookie_present': if (record) this.statusStore().probed({ ...where, result: verdict.result }); return { result: verdict.result }
+        case 'unsupported': this.noQuickCheck.add(site); return { result: 'unsupported' }
+        case 'unknown': this.noQuickCheck.add(site); return { result: 'unsupported' }
+        case 'not_connected': return { result: 'not_connected', ...verdict.message ? { message: verdict.message } : {} }
+        default:
+          if (record && (!control.signal.aborted || verdict.code === 'timeout')) this.statusStore().probed({ ...where, result: 'error', ...verdict.code ? { code: verdict.code } : {} })
+          return { result: 'error', ...verdict.message ? { message: verdict.message } : {} }
+      }
+    } catch (error) {
+      return { result: 'error', message: String(error instanceof Error ? error.message : error).slice(0, 200) }
+    }
+  }
+
+  /**
+   * Where to log in, where to register, whether the card can open the login page, which profile to use, and whether
+   * the user muted suggestions for this platform. Synchronous; pure configuration, nothing is run.
+   */
+  help(input: { profile?: string; platform: string }): LoginHelp {
+    const platform = typeof input?.platform === 'string' ? input.platform : ''
+    try {
+      const resolved = this.config.login.current()
+      let profile: { id: string; label: string } | undefined
+      if (typeof input?.profile === 'string' && Object.hasOwn(resolved.profiles, input.profile)) profile = { id: input.profile, label: resolved.profiles[input.profile]!.label }
+      else if (platform) {
+        const first = buildLoginPlan({ profiles: resolved, routing: this.config.routing.current(), platform, connected: () => 'unknown', lastSearch: () => undefined, now: 0 }).candidates[0]
+        if (first) profile = { id: first.id, label: first.label }
+      }
+      return buildLoginHelp({ platform, ...profile ? { profile } : {}, config: this.config.help.current(), opencliOn: this.opencliOn() })
+    } catch { return { platform, canOpenLogin: false, muted: false } }
+  }
+
+  /**
+   * The card's "open login page" button. It asks the OpenCLI daemon to open the login address in a FOREGROUND window of
+   * that Chrome profile with the extension's plain `navigate` command, and sends nothing else to that session: no
+   * `exec`, no `cdp`. `opencli <site> login` is not used because it attaches the debugger and injects a stealth script
+   * that replaces `Function`, `eval` and `Function.prototype.toString`, which breaks the request signing of sites such as
+   * zhihu (error 10001) while the person logs in; `navigate` detaches the debugger and opens the page with a plain tab
+   * update. The person types the account and password; nothing here does.
+   *
+   * While the person logs in it asks the quick check (`auth status`, through the governed path, no row written) every
+   * 3 seconds, up to 5 minutes. Cookies present: the `whoami` check confirms it and records the row, then the window is
+   * released. A site with no quick check is not polled: the window stays for the person (`opened`) until `close()`.
+   * Only the card calls this. It does not hold a usage-governor slot while waiting (each quick check takes one briefly),
+   * and one login at a time per profile is allowed.
+   */
+  async openLogin(input: { profile: string; platform: string }): Promise<LoginOpenResult> {
+    const refused = (message: string, loginUrl?: string): LoginOpenResult => ({ ok: false, result: 'refused', message, ...loginUrl ? { loginUrl } : {} })
+    const resolved = this.config.login.current()
+    const profile = typeof input?.profile === 'string' && Object.hasOwn(resolved.profiles, input.profile) ? resolved.profiles[input.profile] : undefined
+    if (!profile) return refused('没有这个登录 profile。')
+    if (!siteSafe(input.platform)) return refused('平台名不对。')
+    const platform = input.platform
+    const site = this.site(platform)
+    const page = this.help({ profile: input.profile, platform }).loginUrl
+    const where = `「${profile.label}」`
+    if (!this.opencliOn()) return refused('OpenCLI 没有启用，打不开登录页。', page)
+    if (!page) return { ok: false, result: 'unsupported', message: `没有「${platform}」的登录页地址。可以在设置“登录页地址”里添加，或自己在 Chrome profile${where}里打开它的登录页。` }
+    if (this.closed) return refused('插件正在关闭。')
+    if (this.openLogins.has(input.profile)) return { ok: false, result: 'busy', message: `Chrome profile${where}里已经有一个登录页在等你，先登完或等它超时。` }
+    const control = new AbortController()
+    let finish!: () => void
+    const done = new Promise<void>(resolve => { finish = resolve })
+    this.openLogins.set(input.profile, { control, done })
+    const keptKey = `${input.profile}\u0000${site}`
+    let contextId: string | undefined
+    let navigated = false
+    try {
+      const context = await this.loginContext(profile.opencliProfile)
+      if (context.refusal) return { ok: false, result: 'not_connected', message: `Chrome profile${where}没有连接到 OpenCLI（${context.refusal}）。请在 Chrome 里打开这个 profile（装有 OpenCLI Browser Bridge 扩展），再试一次。` }
+      contextId = context.contextId
+      this.keptLogins.delete(keptKey)
+      navigated = true
+      const opened = await this.daemonLoginCommand({ action: 'navigate', windowMode: 'foreground', url: page }, site, contextId, LOGIN_NAVIGATE_TIMEOUT_MS, control.signal)
+      if (control.signal.aborted) return { ok: false, result: 'error', message: '已取消。' }
+      if (!opened.ok) {
+        navigated = opened.code !== 'profile_disconnected' && opened.code !== 'unreachable'
+        if (opened.code === 'profile_disconnected') return { ok: false, result: 'not_connected', message: `Chrome profile${where}没有连接到 OpenCLI。请在 Chrome 里打开这个 profile（装有 OpenCLI Browser Bridge 扩展），再试一次。` }
+        return { ok: false, result: 'error', message: `打开登录页失败${opened.message ? `：${opened.message}` : ''}。` }
+      }
+      const waited = await this.waitForLogin(input.profile, platform, control.signal)
+      if (waited === 'aborted') return { ok: false, result: 'error', message: '已取消。' }
+      if (waited === 'unsupported') {
+        navigated = false
+        this.keptLogins.set(keptKey, { site, ...contextId ? { contextId } : {} })
+        return { ok: true, result: 'opened', message: `已在 Chrome profile${where}里打开登录页，登完后在卡片上点「检查」。` }
+      }
+      if (waited === 'not_connected') return { ok: false, result: 'not_connected', message: `Chrome profile${where}没有连接到 OpenCLI。请在 Chrome 里打开这个 profile（装有 OpenCLI Browser Bridge 扩展），再试一次。` }
+      if (waited === 'timeout') return { ok: false, result: 'timeout', message: '等了 5 分钟还没登录，登录页已不再等待。需要时再点一次。' }
+      // The cookies are there: the whoami check confirms and records; if it cannot, the row is "unverified".
+      const confirmed = await this.check({ profile: input.profile, platform })
+      if (confirmed.result === 'ready') return { ok: true, result: 'login_complete', message: `登录完成：${platform}（${where}）。` }
+      try { this.statusStore().probed({ profile: input.profile, platform, result: 'cookie_present' }) } catch { /* ignore */ }
+      return { ok: true, result: 'login_complete', message: `登录页上已经有 ${platform} 的登录信息，但暂时没法当场确认；下一次搜索会再确认一次。` }
+    } catch (error) {
+      return { ok: false, result: 'error', message: `打开登录页失败：${String(error instanceof Error ? error.message : error).slice(0, 200)}。` }
+    } finally {
+      // Whatever ended the wait, the window is released unless it was left open for the person.
+      if (navigated) await this.releaseLoginWindow(site, contextId)
+      if (this.openLogins.get(input.profile)?.control === control) this.openLogins.delete(input.profile)
+      finish()
+    }
+  }
+
+  /** The contextId to send for a login profile: none without an `opencliProfile` (the daemon's default); else the alias resolved like `connectivityOf` does. */
+  private async loginContext(opencliProfile: string | undefined): Promise<{ contextId?: string; refusal?: string }> {
+    if (!opencliProfile) return {}
+    let aliases: AliasFile
+    try { aliases = this.seams.aliases?.() ?? readAliasFile() } catch { aliases = { aliases: {} } }
+    const daemon = (await this.daemon.read()).profiles
+    const contextId = resolveContextId(opencliProfile, aliases, daemon)!
+    // The daemon was read and does not know this context at all: the alias is wrong or the profile never connected.
+    if (daemon && !daemon.some(entry => entry.contextId === contextId) && !(daemon.length === 1 && daemon[0]!.contextId === '')) return { refusal: `OpenCLI 里没有「${opencliProfile}」这个 profile` }
+    return { contextId }
+  }
+
+  /** One command to the login window's session `site:<site>-login`. Never throws. */
+  private async daemonLoginCommand(command: { action: 'navigate'; windowMode: 'foreground'; url: string } | { action: 'close-window' }, site: string, contextId: string | undefined, timeoutMs: number, signal?: AbortSignal): Promise<{ ok: true } | { ok: false; code: string; message?: string }> {
+    const body = {
+      id: `cmd_dshb_login_${Date.now()}_${++this.loginSeq}`,
+      ...command,
+      ...contextId ? { contextId } : {},
+      session: `site:${site}-login`,
+      surface: 'adapter',
+      siteSession: 'persistent',
+    }
+    try {
+      const response = await postDaemonCommand(this.seams.fetch, body, timeoutMs, signal)
+      const data = response.data && typeof response.data === 'object' ? response.data as Record<string, unknown> : undefined
+      if (data?.ok === true) return { ok: true }
+      const code = typeof data?.errorCode === 'string' && SAFE_ERROR_CODE.test(data.errorCode) ? data.errorCode : 'refused'
+      const message = typeof data?.error === 'string' ? data.error.replace(/\s+/g, ' ').trim().slice(0, 200) : undefined
+      return { ok: false, code, ...message ? { message } : {} }
+    } catch (error) {
+      return { ok: false, code: 'unreachable', message: String(error instanceof Error ? error.message : error).slice(0, 120) }
+    }
+  }
+
+  /** Close the login window of a site, best effort: a failure is only logged. */
+  private async releaseLoginWindow(site: string, contextId: string | undefined): Promise<void> {
+    if (!this.opencliOn()) return
+    const released = await this.daemonLoginCommand({ action: 'close-window' }, site, contextId, LOGIN_RELEASE_TIMEOUT_MS)
+    if (!released.ok) this.log(`dsh-browser: releasing the login window of ${site} failed (${released.code})`)
+  }
+
+  /**
+   * Ask the quick check every {@link LOGIN_POLL_INTERVAL_MS} until the cookies show up, the site turns out to have no
+   * quick check, the profile disconnects, the wait of {@link LOGIN_WAIT_MS} is over or the login is cancelled. No row is
+   * written by the polling; a transient error is simply asked again.
+   */
+  private async waitForLogin(profile: string, platform: string, signal: AbortSignal): Promise<'cookie_present' | 'unsupported' | 'not_connected' | 'timeout' | 'aborted'> {
+    const clock = this.seams.clock ?? realClock
+    const deadline = clock.now() + LOGIN_WAIT_MS
+    for (;;) {
+      const left = deadline - clock.now()
+      if (left <= 0) return 'timeout'
+      await this.sleep(Math.min(LOGIN_POLL_INTERVAL_MS, left), signal)
+      if (signal.aborted) return 'aborted'
+      if (clock.now() >= deadline) return 'timeout'
+      const verdict = await this.quickCheck({ profile, platform, signal }, false)
+      if (signal.aborted) return 'aborted'
+      if (verdict.result === 'cookie_present' || verdict.result === 'unsupported' || verdict.result === 'not_connected') return verdict.result
+    }
+  }
+
+  /** A pause on the injected clock that ends early when `signal` aborts. */
+  private sleep(ms: number, signal: AbortSignal): Promise<void> {
+    const clock = this.seams.clock ?? realClock
+    return new Promise<void>(resolve => {
+      if (signal.aborted) return resolve()
+      const onAbort = () => { clock.clearTimeout(timer); resolve() }
+      const timer = clock.setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve() }, ms)
+      signal.addEventListener('abort', onAbort, { once: true })
     })
   }
 
@@ -207,7 +474,10 @@ export class LoginService {
     const resolved = this.config.login.current()
     const profile = typeof input?.profile === 'string' && Object.hasOwn(resolved.profiles, input.profile) ? resolved.profiles[input.profile] : undefined
     if (!profile) return refused('unknown login profile')
-    if (typeof input.platform !== 'string' || !LOGIN_PLATFORM_ID.test(input.platform) || !profile.platforms.includes(input.platform)) return refused('this platform is not listed for the profile')
+    // A platform the profile lists, or one a strategy names it for (its views show both).
+    const strategy = typeof input.platform === 'string' && Object.hasOwn(this.config.routing.current().strategies, input.platform) ? this.config.routing.current().strategies[input.platform] : undefined
+    const serves = typeof input.platform === 'string' && (profile.platforms.includes(input.platform) || !!strategy?.profiles.includes(input.profile))
+    if (typeof input.platform !== 'string' || !LOGIN_PLATFORM_ID.test(input.platform) || !serves) return refused('this platform is neither listed for the profile nor in a strategy that names it')
     const args = [...profile.opencliProfile ? ['--profile', profile.opencliProfile] : [], input.platform, 'whoami', '-f', 'json']
     let verdict
     try { verdict = interpretWhoami(await this.run(args, { timeoutMs: 60_000 })) } catch (error) {
@@ -226,6 +496,14 @@ export class LoginService {
   }
 
   async close(): Promise<void> {
+    this.closed = true
+    const waiting = [...this.openLogins.values()]
+    for (const entry of waiting) { try { entry.control.abort() } catch { /* never throws */ } }
+    // A waiting login releases its own window once it sees the abort; the ones left open for the person are released here.
+    try { await Promise.all(waiting.map(entry => entry.done)) } catch { /* never throws */ }
+    const kept = [...this.keptLogins.values()]
+    this.keptLogins.clear()
+    for (const entry of kept) { try { await this.releaseLoginWindow(entry.site, entry.contextId) } catch { /* never throws */ } }
     try { this.turns?.close() } catch { /* never throws */ }
     try { await this.warmTabs?.releaseAll() } catch { /* never throws */ }
     try { await this.store?.close() } catch { /* never throws */ }

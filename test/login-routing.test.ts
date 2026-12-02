@@ -187,7 +187,7 @@ test('loginPlan: a platform with no strategy is mode single with the profile of 
   const t = rig()
   const plan = await warmPlan(t, { platform: 'weibo' })
   assert.equal(plan.mode, 'single')
-  assert.deepEqual(plan.candidates, [{ id: 'work', label: 'Work', opencliProfile: 'work' }])
+  assert.deepEqual(plan.candidates, [{ id: 'work', label: 'Work', opencliProfile: 'work', probe: true }], 'nothing is known of it yet: a quick check is asked for')
   assert.deepEqual(plan.scope, { source: 'none', profiles: [] })
   assert.equal(plan.warm, true)
   assert.equal(plan.note, undefined)
