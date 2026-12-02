@@ -13,7 +13,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { renameWithRetry, type WriteIo } from './auth-state.ts'
 
-export type LoginAction = 'search'
+/** `read` is only recorded for internal platforms (`auth:<login file>` profiles); OpenCLI profiles only have `search`. */
+export type LoginAction = 'search' | 'read'
 export type LoginState = 'ready' | 'needs_login' | 'unverified' | 'blocked' | 'unknown'
 export type LoginOutcome = 'ok' | 'needs_login' | 'empty_unconfirmed' | 'blocked' | 'rate_limited' | 'profile_disconnected' | 'error'
 
@@ -31,7 +32,7 @@ export interface LoginStatusRow {
 }
 
 export const LOGIN_OUTCOMES: readonly LoginOutcome[] = ['ok', 'needs_login', 'empty_unconfirmed', 'blocked', 'rate_limited', 'profile_disconnected', 'error']
-export const LOGIN_ACTIONS: readonly LoginAction[] = ['search']
+export const LOGIN_ACTIONS: readonly LoginAction[] = ['search', 'read']
 export const MAX_STATUS_ROWS = 2000
 const WRITE_DELAY_MS = 200
 
@@ -180,6 +181,12 @@ export class LoginStatusStore {
       .sort((a, b) => a.platform.localeCompare(b.platform) || a.action.localeCompare(b.action))
   }
 
+  /** The rows of every profile whose name starts with `prefix` (callers sort for display). */
+  rowsWithPrefix(prefix: string): (LoginStatusRow & { profile: string })[] {
+    return [...this.rows.values()].filter(row => row.profile.startsWith(prefix))
+      .sort((a, b) => a.profile.localeCompare(b.profile) || a.platform.localeCompare(b.platform) || a.action.localeCompare(b.action))
+  }
+
   size(): number { return this.rows.size }
 
   private schedule(): void {
@@ -224,7 +231,8 @@ function cleanRow(raw: unknown): StoredRow | undefined {
   if (!raw || typeof raw !== 'object') return undefined
   const row = raw as Record<string, unknown>
   const text = (value: unknown, max = 64) => typeof value === 'string' && value.length >= 1 && value.length <= max ? value : undefined
-  const profile = text(row.profile, 32), platform = text(row.platform, 32)
+  // `auth:<login file id>` is up to 45 characters.
+  const profile = text(row.profile, 64), platform = text(row.platform, 32)
   const at = text(row.at, 40)
   if (!profile || !platform || !at || Number.isNaN(Date.parse(at))) return undefined
   if (!LOGIN_ACTIONS.includes(row.action as LoginAction) || !STATES.includes(row.state as LoginState)) return undefined

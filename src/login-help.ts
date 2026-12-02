@@ -111,6 +111,19 @@ export interface LoginHelp {
   canOpenLogin: boolean
   /** The user asked not to be reminded to log in to this platform. */
   muted: boolean
+  /** Asked about a login file (`profile: 'auth:<id>'`): there is no button, the login is saved to the file with `saveLoginCommand`. */
+  auth?: true
+  /** Login files only: the command that saves the login file (Web Search Pro's `scripts/save-login.mjs`); present when the caller gave the login page and domains and the file has a path. */
+  saveLoginCommand?: string
+}
+
+const SAFE_ARG = /^[A-Za-z0-9_@%+=:,./-]+$/
+/** One command-line argument, single-quoted unless it is plainly safe. */
+function quoteArg(value: string): string { return SAFE_ARG.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'` }
+
+/** `node scripts/save-login.mjs --url <loginUrl> --domains <d1,d2> <storageStatePath>`; the script path is relative (the caller makes it absolute). */
+export function saveLoginCommand(input: { loginUrl: string; domains: readonly string[]; storageStatePath: string }): string {
+  return ['node', 'scripts/save-login.mjs', '--url', quoteArg(input.loginUrl), '--domains', quoteArg(input.domains.join(',')), quoteArg(input.storageStatePath)].join(' ')
 }
 
 export function buildLoginHelp(input: { platform: string; profile?: { id: string; label: string }; config: ResolvedLoginHelpConfig; opencliOn: boolean }): LoginHelp {

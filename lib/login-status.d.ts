@@ -8,7 +8,8 @@
  * @module dsh-browser/login-status
  */
 import { type WriteIo } from './auth-state.ts';
-export type LoginAction = 'search';
+/** `read` is only recorded for internal platforms (`auth:<login file>` profiles); OpenCLI profiles only have `search`. */
+export type LoginAction = 'search' | 'read';
 export type LoginState = 'ready' | 'needs_login' | 'unverified' | 'blocked' | 'unknown';
 export type LoginOutcome = 'ok' | 'needs_login' | 'empty_unconfirmed' | 'blocked' | 'rate_limited' | 'profile_disconnected' | 'error';
 export interface LoginStatusRow {
@@ -75,6 +76,10 @@ export declare class LoginStatusStore {
     private trim;
     /** The rows of one profile, newest platform order as stored (callers sort for display). */
     rowsFor(profile: string): LoginStatusRow[];
+    /** The rows of every profile whose name starts with `prefix` (callers sort for display). */
+    rowsWithPrefix(prefix: string): (LoginStatusRow & {
+        profile: string;
+    })[];
     size(): number;
     private schedule;
     /** Write now (serialized after any write in flight). Resolves when the file is up to date; never rejects. */
