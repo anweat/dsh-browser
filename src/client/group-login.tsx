@@ -8,6 +8,7 @@
  */
 
 import { useState } from 'react'
+import { helpPlatformProblem, pageUrlProblem, parseMuted, parsePages, LOGIN_URL_MAX, type PageEntry } from './login-help-form.ts'
 import { loginIdProblem, loginLabelProblem, loginOpencliProblem, loginPlatformProblem, parseLoginProfiles, relativeAge, type LoginProfileEntry } from './login-profiles-form.ts'
 import { LOGIN_STRATEGY_MAX_PROFILES, SITE_RATE_DEFAULT, WARM_IDLE_MAX_SECONDS, WARM_IDLE_MIN_SECONDS, parseRates, parseScope, parseStrategies, parseWarm, rateFromText, rateProblem, routingPlatformProblem, routingProfileProblem, type RateEntry, type StrategyEntry } from './login-routing-form.ts'
 import { LOGIN_MAX_PROFILES } from './login-profiles-form.ts'
@@ -16,7 +17,7 @@ import { controlId, fill, rowLabels, useField, useOverriddenCount, type Card } f
 import { styles as css } from './styles.ts'
 import { Badge, Btn, Chips, Dialog, Group, Item, Row, Select, SubHead, TextInput, Toggle, UnitInput, type Tone } from './ui-kit.tsx'
 
-export const LOGIN_FIELDS = ['defaultLoginProfile', 'loginStrategies', 'loginScope', 'siteRates', 'warmTabs'] as const
+export const LOGIN_FIELDS = ['defaultLoginProfile', 'loginStrategies', 'loginScope', 'siteRates', 'warmTabs', 'loginPages', 'loginSuggestions'] as const
 
 function useStaged(card: Card) {
   const text = card.useBrowserSettings(snapshot => snapshot.jsonFields.loginProfiles?.text ?? '')
@@ -255,6 +256,77 @@ function WarmRow({ card }: { card: Card }) {
   </Row>
 }
 
+// -- login help: where to log in, and which platforms are not suggested ---------------------------------------------
+
+function PageDialog(props: { card: Card; platform?: string; entry?: PageEntry; existing: readonly string[]; disabled: boolean; onClose: () => void }) {
+  const { card, entry } = props
+  const { t } = card
+  const editing = props.platform !== undefined
+  const [platform, setPlatform] = useState(props.platform ?? '')
+  const [login, setLogin] = useState(entry?.loginUrl ?? '')
+  const [register, setRegister] = useState(entry?.registerUrl ?? '')
+  const [confirmRemove, setConfirmRemove] = useState(false)
+  const refused = editing || platform === '' ? undefined : helpPlatformProblem(platform, props.existing)
+  const loginBad = pageUrlProblem(login)
+  const registerBad = pageUrlProblem(register)
+  const complete = (editing || (platform !== '' && !refused)) && !loginBad && !registerBad && (login.trim() !== '' || register.trim() !== '')
+  const save = () => {
+    if (!complete) return
+    card.saveLoginPage(editing ? props.platform! : platform, { loginUrl: login, registerUrl: register })
+    props.onClose()
+  }
+  return <Dialog open title={editing ? t('pageEdit') : t('pageNew')} closeLabel={t('close')} onClose={props.onClose}
+    footer={<>
+      {editing ? (confirmRemove
+        ? <Btn danger disabled={props.disabled} onClick={() => { card.removeLoginPage(props.platform!); props.onClose() }} data="page-remove-confirm">{t('loginRemoveConfirm')}</Btn>
+        : <Btn danger disabled={props.disabled} onClick={() => setConfirmRemove(true)} data="page-remove">{t('pageRemove')}</Btn>) : null}
+      <Btn onClick={props.onClose} data="page-cancel">{t('cancel')}</Btn>
+      <Btn primary disabled={!complete || props.disabled} onClick={save} data="page-save">{t('done')}</Btn>
+    </>}>
+    <Row id="dsb-page-platform" label={t('strategyPlatform')} hint={t('strategyPlatformHint')} invalid={!!refused} problem={refused ? t(refused) : undefined} labels={rowLabels(t)} wide>
+      {editing ? <code>{props.platform}</code> : <TextInput id="dsb-page-platform" value={platform} invalid={!!refused} disabled={props.disabled} placeholder="zhihu" code onChange={setPlatform} />}
+    </Row>
+    <Row id="dsb-page-login" label={t('pageLogin')} hint={t('pageLoginHint')} invalid={loginBad} problem={t('pageUrlInvalid')} labels={rowLabels(t)} wide>
+      <TextInput id="dsb-page-login" value={login} invalid={loginBad} disabled={props.disabled} placeholder="https://" code onChange={setLogin} />
+    </Row>
+    <Row id="dsb-page-register" label={t('pageRegister')} hint={t('pageRegisterHint')} invalid={registerBad} problem={t('pageUrlInvalid')} labels={rowLabels(t)} wide>
+      <TextInput id="dsb-page-register" value={register} invalid={registerBad} disabled={props.disabled} placeholder="https://" code onChange={setRegister} />
+    </Row>
+  </Dialog>
+}
+
+function PageList({ card }: { card: Card }) {
+  const { t } = card
+  const pagesText = card.useBrowserSettings(snapshot => snapshot.jsonFields.loginPages?.text ?? '')
+  const disabled = card.useBrowserSettings(snapshot => !snapshot.writable)
+  const pages = parsePages(pagesText)
+  const [dialog, setDialog] = useState<{ platform?: string } | undefined>()
+  const platforms = Object.keys(pages).sort()
+  return <Row field="loginPages" label={t('loginPages')} hint={t('loginPagesHint')} help={t('loginPagesHelp')} labels={rowLabels(t)} wide>
+    <div className={css.list} data-dsb-login-pages>
+      {platforms.length === 0 ? <p className={css.empty}>{t('loginPagesEmpty')}</p> : null}
+      {platforms.map(platform => {
+        const entry = pages[platform]!
+        return <Item key={platform} data={platform} title={<code>{platform}</code>}
+          meta={<>{entry.loginUrl ? <div>{t('pageLogin')}: <code>{entry.loginUrl}</code></div> : null}{entry.registerUrl ? <div>{t('pageRegister')}: <code>{entry.registerUrl}</code></div> : null}</>}
+          actions={<Btn disabled={disabled} onClick={() => setDialog({ platform })} data="page-edit">{t('edit')}</Btn>} />
+      })}
+    </div>
+    <div><Btn disabled={disabled} onClick={() => setDialog({})} data="page-add">{t('pageAdd')}</Btn></div>
+    {dialog ? <PageDialog key={dialog.platform ?? '\u0000new'} card={card} platform={dialog.platform} entry={dialog.platform ? pages[dialog.platform] : undefined} existing={platforms} disabled={disabled} onClose={() => setDialog(undefined)} /> : null}
+  </Row>
+}
+
+function MutedRow({ card }: { card: Card }) {
+  const { t } = card
+  const muted = parseMuted(card.useBrowserSettings(snapshot => snapshot.jsonFields.loginSuggestions?.text ?? ''))
+  const disabled = card.useBrowserSettings(snapshot => !snapshot.writable)
+  return <Row field="loginSuggestions" label={t('loginMuted')} hint={t('loginMutedHint')} labels={rowLabels(t)} wide>
+    <Chips values={muted} disabled={disabled} placeholder="zhihu" addLabel={t('loginMuted')} removeLabel={t('remove')} onChange={card.setLoginMuted}
+      check={(value, existing) => { const problem = helpPlatformProblem(value, existing); return problem ? t(problem) : undefined }} />
+  </Row>
+}
+
 const STATE_LABEL: Record<string, 'loginStateReady' | 'loginStateNeedsLogin' | 'loginStateUnverified' | 'loginStateBlocked' | 'loginStateNone'> = {
   ready: 'loginStateReady', needs_login: 'loginStateNeedsLogin', unverified: 'loginStateUnverified', blocked: 'loginStateBlocked', unknown: 'loginStateNone',
 }
@@ -273,16 +345,32 @@ function PlatformLine({ card, profile, platform, viaStrategy }: { card: Card; pr
   const row: LoginStatusRowView | undefined = profile.status.find(entry => entry.platform === platform && entry.action === 'search')
   const running = card.useLoginStatus(snapshot => snapshot.checking[key] === true)
   const answer = card.useLoginStatus(snapshot => snapshot.answers[key])
+  const opening = card.useLoginStatus(snapshot => snapshot.opening[key] === true)
+  const profileOpening = card.useLoginStatus(snapshot => Object.keys(snapshot.opening).some(other => other.startsWith(`${profile.id}|`)))
+  const openAnswer = card.useLoginStatus(snapshot => snapshot.openAnswers[key])
+  const mutedList = parseMuted(card.useBrowserSettings(snapshot => snapshot.jsonFields.loginSuggestions?.text ?? ''))
+  const writable = card.useBrowserSettings(snapshot => snapshot.writable)
+  const help = profile.help?.[platform]
   const state = row?.state ?? 'unknown'
   const label = row ? t(STATE_LABEL[state] ?? 'loginStateNone') : t('loginStateNone')
+  const evidence = row?.evidence === 'checked' ? t('loginEvidenceChecked') : row?.evidence === 'probed' ? t('loginEvidenceProbed') : t('loginEvidenceObserved')
+  const isMuted = mutedList.includes(platform)
   return <div className={css.item} data-dsb-login-platform={`${profile.id}.${platform}`}>
     <div className={css.itemMain}>
       <div className={css.itemTitle}><code>{platform}</code>{viaStrategy ? <> <Badge tone="outline">{t('loginViaStrategy')}</Badge></> : null} <Badge tone={row ? STATE_TONE[state] ?? 'outline' : 'outline'}>{label}</Badge>
-        {row ? <span className={css.muted}> {ageText(card, row.at)} · {t('loginSource')}: {row.evidence === 'checked' ? t('loginEvidenceChecked') : t('loginEvidenceObserved')}</span> : null}</div>
+        {row ? <span className={css.muted}> {ageText(card, row.at)} · {t('loginSource')}: {evidence}</span> : null}</div>
       {answer ? <div className={`${css.itemMeta} ${answer.ok ? '' : 'dsb-bad'}`} role="status" data-dsb-login-answer>{answer.message}</div> : null}
+      {opening ? <div className={css.itemMeta} role="status" data-dsb-login-waiting>{fill(t('loginWaiting'), { profile: profile.label })}</div> : null}
+      {openAnswer && !opening ? <div className={`${css.itemMeta} ${openAnswer.ok ? '' : 'dsb-bad'}`} role="status" data-dsb-login-open-answer {...openAnswer.result === 'opened' ? { 'data-dsb-login-opened': '' } : {}}>{openAnswer.message}</div> : null}
+      {help && !help.canOpenLogin ? <div className={css.itemMeta} data-dsb-login-address>
+        {help.loginUrl ? <>{t('loginAddress')}: <code data-dsb-login-url>{help.loginUrl}</code></> : t('loginNoAddress')}
+        {help.registerUrl ? <> · {t('registerAddress')}: <code data-dsb-register-url>{help.registerUrl}</code></> : null}
+      </div> : null}
     </div>
     <div className={css.itemActions}>
+      {help?.canOpenLogin ? <Btn disabled={profileOpening} title={t('loginOpenTitle')} onClick={() => void card.openLogin(profile.id, platform)} data="login-open">{opening ? t('loginOpening') : t('loginOpen')}</Btn> : null}
       <Btn disabled={running} title={t('loginCheckTitle')} onClick={() => void card.checkLogin(profile.id, platform)} data="login-check">{running ? t('loginChecking') : t('loginCheck')}</Btn>
+      <Toggle label={t('loginMute')} checked={isMuted} disabled={!writable} onChange={next => card.setLoginMuted(next ? [...mutedList.filter(id => id !== platform), platform] : mutedList.filter(id => id !== platform))} />
     </div>
   </div>
 }
@@ -323,6 +411,8 @@ export function LoginGroup({ card }: { card: Card }) {
     <ScopeRow card={card} />
     <RateList card={card} />
     <WarmRow card={card} />
+    <PageList card={card} />
+    <MutedRow card={card} />
     <StatusRows card={card} />
   </Group>
 }

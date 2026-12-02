@@ -29,7 +29,7 @@ import { type UserscriptValidation } from './scripts.ts';
 import { type AutomationMode } from './freedom.ts';
 import { type OpencliCatalogFilter, type OpencliCatalogItem } from './opencli-catalog.ts';
 import { UsageGovernor } from './usage-policy.ts';
-import { type LoginCheckResult, type LoginPlan, type LoginProfilesView, type LoginSeams, type SiteTurn } from './login-service.ts';
+import { type LoginCheckResult, type LoginHelp, type LoginOpenResult, type LoginPlan, type LoginProbeResult, type LoginProfilesView, type LoginSeams, type SiteTurn } from './login-service.ts';
 import type { LoginAction, LoginOutcome } from './login-status.ts';
 import { type PlatformSpec, type SearchItem, type SearchPageResult } from './search-signals.ts';
 import { type AuditEntry, type ChangeMeta, type Direction, type PolicyChange, type PolicyDiff } from './policy-overlay.ts';
@@ -317,6 +317,11 @@ export interface SessionIdentity {
         readonly id?: unknown;
     };
 }
+/**
+ * The key of the one method only the settings card's RPC may call (the login page opener). A symbol that is not
+ * exported from the package entry, so the `browser` service other plugins hold has no method by that name.
+ */
+export declare const CARD_OPEN_LOGIN: unique symbol;
 export declare class BrowserService {
     private readonly config;
     private readonly probe;
@@ -585,6 +590,33 @@ export declare class BrowserService {
         profile: string;
         platform: string;
     }): Promise<LoginCheckResult>;
+    /**
+     * The quick check before a search: `opencli auth status --site <site>` for one login profile, 10 seconds at most,
+     * through the governed OpenCLI path. It reads the site's key cookies and does not open the site. Results:
+     * `not_logged_in` (recorded: state `needs_login`), `cookie_present` (recorded as `unverified`, a `ready` row is kept),
+     * `unsupported` (the site has no quick check; it is not asked again this run), `not_connected`, `error`; `unknown`
+     * is reserved. Never throws; an unknown profile id is `error` and runs nothing. No account name or identity is
+     * returned or stored. Meant for Web Search Pro; the agent has no action for it.
+     */
+    loginProbe(input: {
+        profile: string;
+        platform: string;
+        signal?: AbortSignal;
+    }): Promise<LoginProbeResult>;
+    /**
+     * Where to log in or register for a platform, whether the settings card can open the login page, which profile to
+     * use, and whether the user muted suggestions for it. Synchronous. The built-in addresses are common ones, not
+     * checked one by one; the `loginPages` setting overrides them.
+     */
+    loginHelp(input: {
+        profile?: string;
+        platform: string;
+    }): LoginHelp;
+    /** The card's "open login page" button, reached only through {@link CARD_OPEN_LOGIN}: not a service method for other plugins and not an agent action. */
+    [CARD_OPEN_LOGIN](input: {
+        profile: string;
+        platform: string;
+    }): Promise<LoginOpenResult>;
     opencliDoctor(signal?: AbortSignal): Promise<CliResult>;
     /** Every adapter OpenCLI lists, once: 1.8 as one array, 2.x page by page (25 is the default page, 100 the most). A failing or malformed page is an error, never a short catalog. */
     private loadOpencliCatalog;

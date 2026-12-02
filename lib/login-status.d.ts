@@ -15,10 +15,12 @@ export interface LoginStatusRow {
     platform: string;
     action: LoginAction;
     state: LoginState;
-    /** `observed`: a real search saw it; `checked`: the user pressed "check". */
-    evidence: 'observed' | 'checked';
+    /** `observed`: a real search saw it; `checked`: the user pressed "check" (or finished a login); `probed`: the quick cookie check before a search. */
+    evidence: 'observed' | 'checked' | 'probed';
     at: string;
     lastOkAt?: string;
+    /** When a quick check (`auth status`) last looked, whatever it found. */
+    probedAt?: string;
     code?: string;
 }
 export declare const LOGIN_OUTCOMES: readonly LoginOutcome[];
@@ -54,6 +56,22 @@ export declare class LoginStatusStore {
         outcome: LoginOutcome;
         code?: string;
     }, evidence?: 'observed' | 'checked'): void;
+    /**
+     * Record what a quick check (`auth status`, cookies only) found. Never throws.
+     * - `not_logged_in`: the state becomes `needs_login`, evidence `probed`.
+     * - `cookie_present`: the cookies are there, which does not prove a login works. A `ready` (or `blocked`) row keeps
+     *   its state and only gets `probedAt`; any other row, or none, becomes `unverified`.
+     * - `error`: the state is kept (unknown without a row), the code is set, and `probedAt` is set so a failing check is
+     *   not repeated before every search.
+     */
+    probed(input: {
+        profile: string;
+        platform: string;
+        result: 'not_logged_in' | 'cookie_present' | 'error';
+        code?: string;
+    }): void;
+    /** One row, for the plan. */
+    rowOf(profile: string, platform: string, action?: LoginAction): LoginStatusRow | undefined;
     private trim;
     /** The rows of one profile, newest platform order as stored (callers sort for display). */
     rowsFor(profile: string): LoginStatusRow[];

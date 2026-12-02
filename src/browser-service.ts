@@ -33,7 +33,7 @@ import { BUILTIN_SCRIPTS, builtinScript, executeUserscript, validateUserscript, 
 import { configuredBrowserActions, configuredBrowserTools, type AutomationMode } from './freedom.ts'
 import { describeOpencliError, filterOpencliCatalog, parseOpencliCatalog, parseOpencliCatalogPage, parseOpencliFailure, parseOpencliHelp, type OpencliCatalogFilter, type OpencliCatalogItem } from './opencli-catalog.ts'
 import { UsageGovernor } from './usage-policy.ts'
-import { LoginService, type LoginCheckResult, type LoginPlan, type LoginProfilesView, type LoginSeams, type SiteTurn } from './login-service.ts'
+import { LoginService, type LoginCheckResult, type LoginHelp, type LoginOpenResult, type LoginPlan, type LoginProbeResult, type LoginProfilesView, type LoginSeams, type SiteTurn } from './login-service.ts'
 import type { LoginAction, LoginOutcome } from './login-status.ts'
 import { KeyedMutex, captureStorageState, computeDelta, mergeIntoFile, scopeState, StateWriteError, stateFileKey, writeBackSkipReason, type StorageState, type WriteBackHint, type WriteBackOutcome } from './auth-state.ts'
 import { DEFAULT_SEARCH_TIMEOUT_MS, MAX_RESULTS, NO_WRITE_BACK_STATES, POLL_MS, SearchJudge, navigationFailure, normalizeSample, signalsExpression, stripUrl, type PlatformSpec, type SearchItem, type SearchPageResult, type Verdict } from './search-signals.ts'
@@ -498,6 +498,12 @@ export interface SessionIdentity {
   readonly session?: { readonly id?: unknown }
 }
 
+/**
+ * The key of the one method only the settings card's RPC may call (the login page opener). A symbol that is not
+ * exported from the package entry, so the `browser` service other plugins hold has no method by that name.
+ */
+export const CARD_OPEN_LOGIN: unique symbol = Symbol('dsh-browser.card-open-login')
+
 export class BrowserService {
   private browser: any
   private launching?: Promise<any>
@@ -613,7 +619,7 @@ export class BrowserService {
 
   /** The warnings found at startup, plus those of a login-profile edit saved since (the live settings are read again). */
   private configWarnings(): string[] {
-    return [...new Set([...this.config.configWarnings, ...this.config.login.current().warnings, ...this.config.routing.current().warnings])]
+    return [...new Set([...this.config.configWarnings, ...this.config.login.current().warnings, ...this.config.routing.current().warnings, ...this.config.help.current().warnings])]
   }
 
   /** The effective policy, where each value comes from, and the newest audit entries. */
@@ -1277,6 +1283,26 @@ export class BrowserService {
 
   /** The settings card's "check": runs `whoami` for one platform of one login profile, only when the user asks. */
   loginCheck(input: { profile: string; platform: string }): Promise<LoginCheckResult> { return this.login.check(input) }
+
+  /**
+   * The quick check before a search: `opencli auth status --site <site>` for one login profile, 10 seconds at most,
+   * through the governed OpenCLI path. It reads the site's key cookies and does not open the site. Results:
+   * `not_logged_in` (recorded: state `needs_login`), `cookie_present` (recorded as `unverified`, a `ready` row is kept),
+   * `unsupported` (the site has no quick check; it is not asked again this run), `not_connected`, `error`; `unknown`
+   * is reserved. Never throws; an unknown profile id is `error` and runs nothing. No account name or identity is
+   * returned or stored. Meant for Web Search Pro; the agent has no action for it.
+   */
+  loginProbe(input: { profile: string; platform: string; signal?: AbortSignal }): Promise<LoginProbeResult> { return this.login.probe(input) }
+
+  /**
+   * Where to log in or register for a platform, whether the settings card can open the login page, which profile to
+   * use, and whether the user muted suggestions for it. Synchronous. The built-in addresses are common ones, not
+   * checked one by one; the `loginPages` setting overrides them.
+   */
+  loginHelp(input: { profile?: string; platform: string }): LoginHelp { return this.login.help(input) }
+
+  /** The card's "open login page" button, reached only through {@link CARD_OPEN_LOGIN}: not a service method for other plugins and not an agent action. */
+  [CARD_OPEN_LOGIN](input: { profile: string; platform: string }): Promise<LoginOpenResult> { return this.login.openLogin(input) }
 
   opencliDoctor(signal?: AbortSignal): Promise<CliResult> {
     return this.opencli(['doctor'], { timeoutMs: 30_000, signal })
