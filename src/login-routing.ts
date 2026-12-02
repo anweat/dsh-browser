@@ -148,10 +148,16 @@ export const PROBE_RECHECK_MS = 30 * 60_000
 /** A search that worked this recently makes a quick check pointless. */
 export const PROBE_FRESH_OK_MS = 24 * 3_600_000
 
+/** The id of the implicit candidate: no login profile serves the platform, so OpenCLI's own default Chrome profile is used. Never a configured profile id (those cannot contain `@`). */
+export const IMPLICIT_PROFILE_ID = '@default'
+export const IMPLICIT_PROFILE_LABEL = 'OpenCLI 默认'
+
 export interface LoginPlanCandidate {
   id: string
   label: string
   opencliProfile?: string
+  /** No login profile serves this platform: OpenCLI's own default Chrome profile, no --profile; only for kept tabs and pacing, never probed or reported. */
+  implicit?: true
   skip?: { reason: 'disconnected' | 'needs_login'; since?: string }
   /** The caller should run `loginProbe` for this candidate before searching (never set together with `skip`). */
   probe?: true
@@ -236,6 +242,11 @@ export function buildLoginPlan(facts: PlanFacts): LoginPlan {
   if (scope.profiles.length > 0) {
     order = base.filter(id => scope.profiles.includes(id))
     if (order.length === 0) order = mode === 'failover' ? [...scope.profiles] : scope.profiles.slice(0, 1)
+  }
+
+  // No profile serves the platform and no scope is in effect: one implicit candidate, so kept tabs and pacing still apply.
+  if (order.length === 0 && scope.profiles.length === 0) {
+    return { mode, candidates: [{ id: IMPLICIT_PROFILE_ID, label: IMPLICIT_PROFILE_LABEL, implicit: true }], scope, warm: routing.warm.enabled, ...note ? { note } : {} }
   }
 
   const candidates = order.map((id): LoginPlanCandidate => {

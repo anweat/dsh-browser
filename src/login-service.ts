@@ -15,7 +15,7 @@ import { interpretWhoami } from './login-check.ts'
 import { buildLoginHelp, type LoginHelp } from './login-help.ts'
 import { interpretAuthStatus } from './login-probe.ts'
 import { pickLoginProfile } from './login-profiles.ts'
-import { buildLoginPlan, rateFor, type LoginPlan } from './login-routing.ts'
+import { IMPLICIT_PROFILE_ID, IMPLICIT_PROFILE_LABEL, buildLoginPlan, rateFor, type LoginPlan } from './login-routing.ts'
 import { SiteTurns, realClock, type SiteTurn, type TurnClock } from './site-turns.ts'
 import { WarmTabs, postDaemonCommand, siteOf } from './warm-tabs.ts'
 import { LoginStatusStore, type LoginAction, type LoginOutcome, type LoginStatusRow } from './login-status.ts'
@@ -194,13 +194,15 @@ export class LoginService {
     const daemon = cached && cached.ageMs <= PLAN_CACHE_MAX_AGE_MS ? cached.view.profiles : undefined
     let aliases: AliasFile = { aliases: {} }
     if (daemon) { try { aliases = this.seams.aliases?.() ?? readAliasFile() } catch { /* no aliases */ } }
-    return buildLoginPlan({
+    const plan = buildLoginPlan({
       profiles: resolved, routing, platform, modelScope: input?.scope,
       connected: id => daemon ? connectivityOf(resolved.profiles[id]?.opencliProfile, aliases, daemon).connected : 'unknown',
       lastSearch: id => this.statusStore().rowOf(id, platform, 'search'),
       now: (this.seams.now?.() ?? new Date()).getTime(),
       probeable: this.opencliOn() && !this.noQuickCheck.has(this.site(platform)),
     })
+    // A kept tab is only asked for when this plugin can release it: persistent site sessions never expire on their own.
+    return this.opencliOn() ? plan : { ...plan, warm: false }
   }
 
   /** The OpenCLI site name of a platform. */
@@ -271,7 +273,7 @@ export class LoginService {
       if (typeof input?.profile === 'string' && Object.hasOwn(resolved.profiles, input.profile)) profile = { id: input.profile, label: resolved.profiles[input.profile]!.label }
       else if (platform) {
         const first = buildLoginPlan({ profiles: resolved, routing: this.config.routing.current(), platform, connected: () => 'unknown', lastSearch: () => undefined, now: 0 }).candidates[0]
-        if (first) profile = { id: first.id, label: first.label }
+        if (first && !first.implicit) profile = { id: first.id, label: first.label }
       }
       return buildLoginHelp({ platform, ...profile ? { profile } : {}, config: this.config.help.current(), opencliOn: this.opencliOn() })
     } catch { return { platform, canOpenLogin: false, muted: false } }
@@ -435,7 +437,8 @@ export class LoginService {
       opencliOn: () => this.opencliOn(),
       idleSeconds: () => this.config.routing.current().warm.idleSeconds,
       contextOf: async profile => {
-        const opencliProfile = this.config.login.current().profiles[profile]?.opencliProfile
+        // `@default` (no login profile serves the platform) is OpenCLI's default context, like a profile without `opencliProfile`.
+        const opencliProfile = profile === IMPLICIT_PROFILE_ID ? undefined : this.config.login.current().profiles[profile]?.opencliProfile
         const aliases = this.seams.aliases?.() ?? readAliasFile()
         return connectivityOf(opencliProfile, aliases, (await this.daemon.read()).profiles).contextId
       },
@@ -446,7 +449,7 @@ export class LoginService {
     return this.turns ??= new SiteTurns({
       clock: this.seams.clock, random: this.seams.random, log: message => this.log(message),
       rate: platform => rateFor(this.config.routing.current(), platform),
-      labelOf: id => this.config.login.current().profiles[id]?.label ?? id,
+      labelOf: id => id === IMPLICIT_PROFILE_ID ? IMPLICIT_PROFILE_LABEL : this.config.login.current().profiles[id]?.label ?? id,
       onStart: (profile, platform) => this.warm().started(profile, platform),
       onEnd: (profile, platform) => this.warm().ended(profile, platform),
     })

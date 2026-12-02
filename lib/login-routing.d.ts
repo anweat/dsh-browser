@@ -51,10 +51,15 @@ export declare const NEEDS_LOGIN_SKIP_MS: number;
 export declare const PROBE_RECHECK_MS: number;
 /** A search that worked this recently makes a quick check pointless. */
 export declare const PROBE_FRESH_OK_MS: number;
+/** The id of the implicit candidate: no login profile serves the platform, so OpenCLI's own default Chrome profile is used. Never a configured profile id (those cannot contain `@`). */
+export declare const IMPLICIT_PROFILE_ID = "@default";
+export declare const IMPLICIT_PROFILE_LABEL = "OpenCLI \u9ED8\u8BA4";
 export interface LoginPlanCandidate {
     id: string;
     label: string;
     opencliProfile?: string;
+    /** No login profile serves this platform: OpenCLI's own default Chrome profile, no --profile; only for kept tabs and pacing, never probed or reported. */
+    implicit?: true;
     skip?: {
         reason: 'disconnected' | 'needs_login';
         since?: string;
