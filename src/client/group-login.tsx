@@ -12,7 +12,7 @@ import { helpPlatformProblem, pageUrlProblem, parseMuted, parsePages, LOGIN_URL_
 import { loginIdProblem, loginLabelProblem, loginOpencliProblem, loginPlatformProblem, parseLoginProfiles, relativeAge, type LoginProfileEntry } from './login-profiles-form.ts'
 import { LOGIN_STRATEGY_MAX_PROFILES, SITE_RATE_DEFAULT, WARM_IDLE_MAX_SECONDS, WARM_IDLE_MIN_SECONDS, parseRates, parseScope, parseStrategies, parseWarm, rateFromText, rateProblem, routingPlatformProblem, routingProfileProblem, type RateEntry, type StrategyEntry } from './login-routing-form.ts'
 import { LOGIN_MAX_PROFILES } from './login-profiles-form.ts'
-import { checkKey, type LoginProfileViewRow, type LoginStatusRowView } from './login-status-client.ts'
+import { checkKey, type AuthLoginViewRow, type LoginProfileViewRow, type LoginStatusRowView } from './login-status-client.ts'
 import { controlId, fill, rowLabels, useField, useOverriddenCount, type Card } from './field-rows.tsx'
 import { styles as css } from './styles.ts'
 import { Badge, Btn, Chips, Dialog, Group, Item, Row, Select, SubHead, TextInput, Toggle, UnitInput, type Tone } from './ui-kit.tsx'
@@ -375,6 +375,24 @@ function PlatformLine({ card, profile, platform, viaStrategy }: { card: Card; pr
   </div>
 }
 
+/** The platforms used with one login file: one line per platform, the newer of its search and read rows. */
+function AuthLoginBlock({ card, login }: { card: Card; login: AuthLoginViewRow }) {
+  const { t } = card
+  return <div className={css.stack} data-dsb-login-status-auth={login.id}>
+    <SubHead>{t('loginFile')} <code>{login.id}</code></SubHead>
+    {login.platforms.map(platform => {
+      const row = login.status.filter(entry => entry.platform === platform).sort((a, b) => b.at.localeCompare(a.at))[0]
+      const state = row?.state ?? 'unknown'
+      return <div key={platform} className={css.item} data-dsb-login-platform={`auth:${login.id}.${platform}`}>
+        <div className={css.itemMain}>
+          <div className={css.itemTitle}><code>{platform}</code> <Badge tone={row ? STATE_TONE[state] ?? 'outline' : 'outline'}>{row ? t(STATE_LABEL[state] ?? 'loginStateNone') : t('loginStateNone')}</Badge>
+            {row ? <span className={css.muted}> {ageText(card, row.at)}</span> : null}</div>
+        </div>
+      </div>
+    })}
+  </div>
+}
+
 function StatusRows({ card }: { card: Card }) {
   const { t } = card
   const state = card.useLoginStatus(snapshot => snapshot)
@@ -385,7 +403,7 @@ function StatusRows({ card }: { card: Card }) {
     <div className={css.list} data-dsb-login-status>
       {state.loading && !view ? <p className={css.empty}>{t('loginStatusLoading')}</p> : null}
       {state.failed && !view ? <p className={css.empty}>{t('loginStatusUnavailable')}</p> : null}
-      {view && view.profiles.length === 0 ? <p className={css.empty}>{t('loginStatusEmpty')}</p> : null}
+      {view && view.profiles.length === 0 && !view.authLogins?.length ? <p className={css.empty}>{t('loginStatusEmpty')}</p> : null}
       {view?.profiles.map(profile => {
         const link = connected(profile.connected)
         return <div key={profile.id} className={css.stack} data-dsb-login-status-profile={profile.id}>
@@ -395,6 +413,7 @@ function StatusRows({ card }: { card: Card }) {
           {(profile.strategyPlatforms ?? []).map(platform => <PlatformLine key={`strategy:${platform}`} card={card} profile={profile} platform={platform} viaStrategy />)}
         </div>
       })}
+      {view?.authLogins?.map(login => <AuthLoginBlock key={login.id} card={card} login={login} />)}
     </div>
     {changes.some(field => field === 'loginProfiles' || field === 'defaultLoginProfile') ? <p className={css.rowHint} role="note">{t('loginUnsaved')}</p> : null}
     <div><Btn onClick={card.refreshLoginStatus} data="login-refresh">{t('loginRefresh')}</Btn></div>

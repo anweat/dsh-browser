@@ -321,6 +321,30 @@ test('the OpenCLI login-profile group: chips, connection, check buttons that loc
   }
 })
 
+test('the login status shows login files (auth: records) under the file name, one line per platform', (t) => {
+  if (skip) return t.skip(skip)
+  const now = new Date().toISOString()
+  const loginView = {
+    profiles: [],
+    authLogins: [{ id: 'wiki', platforms: ['jira', 'wiki'], status: [
+      { platform: 'jira', action: 'search', state: 'needs_login', evidence: 'observed', at: now },
+      { platform: 'wiki', action: 'search', state: 'ready', evidence: 'observed', at: new Date(Date.now() - 60_000).toISOString() },
+      { platform: 'wiki', action: 'read', state: 'blocked', evidence: 'observed', at: now },
+    ] }],
+  }
+  for (const locale of ['en', 'zh'] as const) {
+    const { html, missingKeys } = renderCard!({ locale, loginView })
+    assert.deepEqual(missingKeys, [])
+    assert.ok(html.includes('data-dsb-login-status-auth="wiki"'))
+    const jira = html.match(/data-dsb-login-platform="auth:wiki\.jira"[\s\S]*?<\/div><\/div>/)![0]
+    assert.ok(jira.includes(locale === 'zh' ? '需要登录' : 'needs login'))
+    const wiki = html.match(/data-dsb-login-platform="auth:wiki\.wiki"[\s\S]*?<\/div><\/div>/)![0]
+    assert.ok(wiki.includes(locale === 'zh' ? '被拦' : 'blocked'), 'the newer of the search and read rows')
+    assert.equal((html.match(/data-dsb-login-platform="auth:wiki\./g) ?? []).length, 2, 'one line per platform')
+    assert.equal(html.includes(locale === 'zh' ? '保存 profile 后在这里显示状态' : 'Save a profile to see its status here'), false)
+  }
+})
+
 test('the OpenCLI login routing rows: strategies, the scope line, site rates and warm tabs, in both locales, and each is one control', (t) => {
   if (skip) return t.skip(skip)
   const values = {
