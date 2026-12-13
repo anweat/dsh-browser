@@ -2,7 +2,7 @@
 
 [返回 README](../README.md) ｜ [English README](../README.en.md) ｜ [CHANGELOG](../CHANGELOG.md)
 
-`@anweat/dsh-browser` 0.2.3 的文档。README 是入口（安装、第一次使用、快速示例）；这里按主题列出其余文档。`docs/` 不随 npm 包发布。
+`@anweat/dsh-browser` 0.3.0 的文档。README 是入口（安装、第一次使用、快速示例）；这里按主题列出其余文档。`docs/` 不随 npm 包发布。
 
 ## 用户指南（docs/guide/，中文）
 
@@ -28,7 +28,8 @@
 | 文件 | 内容 |
 |---|---|
 | [dev/build-and-release.md](dev/build-and-release.md) | 构建、测试与发布命令，文档约定 |
-| [dev/host-compat.md](dev/host-compat.md) | 宿主兼容：peer 范围为什么写成两段、上界的取舍、设置读取与 `inject` |
+| [dev/host-compat.md](dev/host-compat.md) | 宿主兼容：peer 范围的写法、上界的取舍、设置读取与 `inject` |
+| [dsh-0.3.0-migration.md](dsh-0.3.0-migration.md) | 迁到 DSH 0.3.0：与本插件有关的变更、改了什么、验证结果、值得跟进的新特性 |
 
 ## 验证记录（docs/validation/）
 
@@ -40,6 +41,7 @@
 | [2026-10-28-compat-dist.md](validation/2026-10-28-compat-dist.md) | 0.2.2 发布前：DSH 0.2.0-rc.2 / 0.2.1-rc.x 兼容与 npm 分发 |
 | [2026-10-30-dsh-rc5.md](validation/2026-10-30-dsh-rc5.md) | 0.2.2：DSH 0.2.1-rc.5 宿主上的干净安装、headless、Web 设置卡片（插件无改动） |
 | [2026-11-09-dsh-0.2.2-public-api.md](validation/2026-11-09-dsh-0.2.2-public-api.md) | 设置卡片 RPC 通道改走公开 API（#49），0.2.0-rc.2 / 0.2.1-rc.5 / 0.2.2-rc.1 三个宿主上的复验 |
+| [2026-12-13-dsh-0.3.0-rc.1.md](validation/2026-12-13-dsh-0.3.0-rc.1.md) | 0.3.0：DSH 0.3.0-rc.1（cordis 4.2、React 19）宿主上的安装闸门、headless 工具调用、Web 设置卡片 |
 | [2026-11-05-dsh-0.2.2.md](validation/2026-11-05-dsh-0.2.2.md) | 0.2.2：DSH 0.2.2-rc.1（cordis 4.1）宿主上的安装闸门、完整工具调用、Web 设置卡片，以及设置卡片 RPC 通道的修复 |
 
 ## 其他

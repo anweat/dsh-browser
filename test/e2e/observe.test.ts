@@ -239,8 +239,13 @@ describe('dsh-browser structured observation in a real browser', { skip: detecti
       assert.deepEqual(scoped.controls.map((control: Json) => control.role), ['radiogroup'])
       assert.equal(scoped.counts.controls, 1)
 
+      // A region is in viewport pixels, so measure it on a freshly loaded page scrolled to the top: the heading and the
+      // status line fill the first ~100px, the form starts below them, and 29 controls are far taller than 200px. (The
+      // old 60px strip only held controls when an earlier click had left the page scrolled.)
+      await harness.result(S, 'target.open', { url: url('observe-form.html') })
+      await harness.result(S, 'act.wait', { locator: { text: 'Ready' } })
       const everything = await observe({ sections: ['controls'] })
-      const top = await observe({ sections: ['controls'], region: { x: 0, y: 0, width: 4000, height: 60 } })
+      const top = await observe({ sections: ['controls'], region: { x: 0, y: 0, width: 4000, height: 200 } })
       assert.ok(top.counts.controls < everything.counts.controls && top.counts.controls >= 1, `region keeps a subset (${top.counts.controls} of ${everything.counts.controls})`)
 
       // A scope with the default sections reads that element's text, nothing else.

@@ -19,10 +19,11 @@
 
 | 插件 | DSH | peer 范围 |
 |---|---|---|
-| `0.2.3`（当前） | `0.2.0-rc.2`、`0.2.1-rc.2` ~ `rc.5`、`0.2.2-rc.1` 起的 0.2.2 线（实测 0.2.0-rc.2、0.2.1-rc.3、0.2.1-rc.4、0.2.1-rc.5、0.2.2-rc.1；0.2.2 与 0.2.3 正式版靠 rc.1 的验证放行，尚未实测） | DSH 包 `>=0.2.0-rc.2 <0.2.1-0 \|\| >=0.2.1-rc.2 <0.2.2-0 \|\| >=0.2.2-rc.1 <0.2.3-0`；`@deepseek-ai/cordis` `~4.0.4 \|\| ~4.1.0` |
+| `0.3.0`（当前） | `0.3.0-rc.1` 起的 0.3.0 线（实测 0.3.0-rc.1；后续 rc 与 0.3.0 正式版靠 rc.1 的验证放行，尚未实测）；宿主本身要求 Node.js `^24.22.3 \|\| >=26.13.1` | DSH 包 `>=0.3.0-rc.1 <0.3.1-0`；`@deepseek-ai/cordis` `~4.2.0`；`@deepseek-ai/schemastery` `>=3.20.0 <4` |
+| `0.2.3`（0.2.x 线宿主固定用这一版） | `0.2.0-rc.2`、`0.2.1-rc.2` ~ `rc.5`、`0.2.2-rc.1` 起的 0.2.2 线 | DSH 包 `>=0.2.0-rc.2 <0.2.1-0 \|\| >=0.2.1-rc.2 <0.2.2-0 \|\| >=0.2.2-rc.1 <0.2.3-0`；`@deepseek-ai/cordis` `~4.0.4 \|\| ~4.1.0` |
 | `0.1.17`（0.1.7 线宿主固定用这一版） | `dsh-v0.1.7-rc.2` | 旧的 `browser_*` 工具体系 |
 
-范围之外的宿主版本未经验证。历史版本、升级说明见 [CHANGELOG](https://github.com/anweat/dsh-browser/blob/master/CHANGELOG.md)；peer 范围为什么写成两段见 [docs/dev/host-compat.md](https://github.com/anweat/dsh-browser/blob/master/docs/dev/host-compat.md)。
+范围之外的宿主版本未经验证。历史版本、升级说明见 [CHANGELOG](https://github.com/anweat/dsh-browser/blob/master/CHANGELOG.md)；peer 范围的写法见 [docs/dev/host-compat.md](https://github.com/anweat/dsh-browser/blob/master/docs/dev/host-compat.md)。
 
 ## 安装
 
@@ -56,7 +57,7 @@ pnpm pack && dsh plugin --profile web add ./anweat-dsh-browser-0.2.3.tgz
 
 ## 第一次使用
 
-1. **重启后找到设置卡片**：设置页的“插件”里，`@anweat/dsh-browser` 的配置卡片标题是“浏览器自动化”。顶部**状态摘要**直接说明运行环境：
+1. **重启后找到设置卡片**：左侧栏“插件”里打开 `@anweat/dsh-browser` 的详情页，配置卡片在说明下方（DSH 0.3.0 起设置窗口不再有插件入口）。顶部**状态摘要**直接说明运行环境：
    - 红色徽章“没有可用浏览器”：点“查看详情”有可照做的步骤；
    - “浏览器：系统 Chrome / Edge”：正常状态，什么都不用做；
    - “OpenCLI 未安装”：只是提示，不是警告。

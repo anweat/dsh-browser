@@ -156,24 +156,23 @@ function satisfies(version, range, options = {}) {
 
 // ── 策略与检查 ────────────────────────────────────────────────────────────────
 /**
- * 本仓库声明支持、并已在真实宿主上跑过的 DSH 基线，分两条线：
- *   0.2.0 线：0.2.0-rc.2（npm 上 0.2.0 线只有 rc.1 / rc.2，rc.1 没有验证过）
- *   0.2.1 线：0.2.1-rc.2、rc.3、rc.4、rc.5（devDependencies 固定在 rc.3，rc.2 / rc.4 / rc.5 靠真实宿主验证，见 docs/validation）
- *   0.2.2 线：0.2.2-rc.1（实测：隔离宿主上插件正常加载并激活，设置命名空间 `browser` 注册成功；
- *            未放宽 peer 的 0.2.2 在同一宿主上被安装闸门硬拒绝，说明这段范围是承重的）。
- *            上界写 <0.2.3-0，所以 0.2.2 正式版也一并放行，但它没有在真实宿主上跑过 ——
- *            这条线一旦回归，问题会出在 0.2.2 正式版上，而不是 rc 上。
+ * 本仓库声明支持、并已在真实宿主上跑过的 DSH 基线：
+ *   0.3.0 线：0.3.0-rc.1（实测：隔离宿主上插件通过安装闸门、加载并激活，headless 工具调用与 Web 设置卡片
+ *            均正常，见 docs/validation/2026-12-13-dsh-0.3.0-rc.1.md）。上界写 <0.3.1-0，所以 0.3.0 后续 rc
+ *            与 0.3.0 正式版也一并放行，但它们没有在真实宿主上跑过。
+ * 0.2.x 宿主不再支持：0.3.0 换了 cordis 4.2、React 19、Node ^24.22.3，0.2.x 宿主请继续用 dsh-browser 0.2.3。
  */
-const SUPPORTED_BASELINES = ['0.2.0-rc.2', '0.2.1-rc.2', '0.2.1-rc.3', '0.2.1-rc.4', '0.2.1-rc.5', '0.2.2-rc.1']
+const SUPPORTED_BASELINES = ['0.3.0-rc.1']
 /**
  * 必须被拒绝的宿主版本（runtime 与 install 两种模式都不能满足）：
  * 已放弃的旧线、功能未在其上验证过的前一个预发布、以及不放行的下一个次版本的预发布。
  */
-const REJECTED_BASELINES = ['0.1.7-rc.2', '0.2.0-rc.1', '0.2.1-alpha.1', '0.2.1-alpha.5', '0.2.1-rc.1', '0.2.2-alpha.1', '0.2.3-rc.1', '0.2.3']
+const REJECTED_BASELINES = ['0.1.7-rc.2', '0.2.0-rc.2', '0.2.1-rc.5', '0.2.2-rc.1', '0.2.2-rc.5', '0.2.3-alpha.4', '0.3.0-alpha.1', '0.3.1-rc.1', '0.4.0-rc.1']
 /** 用于说明范围宽窄的代表性版本（只做展示，不影响退出码）。 */
 const MATRIX_VERSIONS = [
   '0.1.7-rc.2', '0.2.0-rc.1', '0.2.0-rc.2', '0.2.0', '0.2.1-alpha.1', '0.2.1-rc.1',
-  '0.2.1-rc.2', '0.2.1-rc.3', '0.2.1', '0.2.2-alpha.1', '0.2.2-rc.1', '0.2.2', '0.2.3-rc.1', '0.2.3', '0.3.0-rc.1',
+  '0.2.1-rc.2', '0.2.1-rc.3', '0.2.1', '0.2.2-alpha.1', '0.2.2-rc.1', '0.2.2', '0.2.3-rc.1', '0.2.3', '0.3.0-alpha.1', '0.3.0-rc.1',
+  '0.3.0-rc.2', '0.3.0', '0.3.1-rc.1',
 ]
 
 const gatedPeers = (manifest) =>
@@ -198,6 +197,7 @@ function selftest() {
   const looseCaret = '^0.2.1-rc.2'
   const wide = '>=0.2.1-rc.2 <0.3.0'
   const foreignLower = '>=0.2.0-rc.2 <0.2.2-0'   // 一段范围横跨两条线：0.2.1 的预发布在 install 模式下不成立
+  const line030 = '>=0.3.0-rc.1 <0.3.1-0'          // 当前 package.json 的范围：只放行 0.3.0 线
   const cases = [
     // range, version, runtime, install —— 期望值与真实 semver 7（npm/pnpm 默认解析、includePrerelease 解析）实测一致
     [pinned, '0.1.7-rc.2', false, false],     // 已放弃的旧线
@@ -226,6 +226,12 @@ function selftest() {
     [wide, '0.2.1-rc.2', true, true],
     [wide, '0.3.0-rc.1', true, false],        // 手写 <0.3.0 挡不住 0.3.0-rc.1（宿主放行）
     [foreignLower, '0.2.1-rc.2', true, false], // 下界写成别条线的预发布：宿主校验放行、npm 拒绝（install 毒药）
+    [line030, '0.2.2-rc.5', false, false],    // 0.2.x 宿主一律拒绝
+    [line030, '0.3.0-alpha.1', false, false], // alpha 早于 rc.1
+    [line030, '0.3.0-rc.1', true, true],      // 实测过的 0.3.0 线基线；下界自带同号预发布，是承重的
+    [line030, '0.3.0-rc.7', true, true],
+    [line030, '0.3.0', true, true],           // 0.3.0 正式版随 rc 线一并放行
+    [line030, '0.3.1-rc.1', false, false],    // 下一条线的预发布挡在 -0 之外
   ]
   let failed = 0
   for (const [range, version, runtime, install] of cases) {
@@ -298,9 +304,9 @@ for (const version of rejected) {
   if (!json) console.log(`  ${rows.length} 个 dsh peer 在 ${version} 上两种模式均拒绝（符合预期）`)
 }
 
-if (!json && targets.includes('0.2.1-rc.2')) {
+if (!json && targets.includes(SUPPORTED_BASELINES[0])) {
   const ranges = [...new Set(gated.map(([, range]) => range))]
-  const capped = ranges.every((range) => /<0\.2\.2-0/.test(range))
+  const capped = ranges.every((range) => /<0\.\d+\.\d+-0\s*$/.test(range))
   console.log('\n  代表性宿主版本（runtime / install）：')
   const header = '    ' + 'range'.padEnd(72) + MATRIX_VERSIONS.map((v) => v.padEnd(14)).join('')
   console.log(header)
@@ -313,7 +319,7 @@ if (!json && targets.includes('0.2.1-rc.2')) {
     console.log('    ' + range.padEnd(72) + cells.join(''))
   }
   if (!capped) {
-    console.log('\n  提示：上界未收口（缺少 <0.2.2-0）。0.2.x 后续版本一旦破坏，会在用户机器上表现为')
+    console.log('\n  提示：上界未收口（缺少形如 <0.3.1-0 的 cap）。后续版本一旦破坏，会在用户机器上表现为')
     console.log('        组装日志正常、`dsh plugin add` ERESOLVE —— 加 cap 可让问题在组装期点名报错。')
   }
 }
