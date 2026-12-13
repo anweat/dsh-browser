@@ -8,7 +8,7 @@
 
 - **0.3.0 还没有正式发布。** 现在只有预发布：GitHub release `dsh-v0.3.0-rc.1`（2026-12-12，标为 pre-release）和 `dsh-v0.3.0-alpha.1`（2026-12-11）；npm 上 `@deepseek-ai/dsh@0.3.0-rc.1` 在 dist-tag `next`，`latest` 仍是 `0.2.2-rc.5`。本次按 `0.3.0-rc.1` 适配并实测。
 - 发布说明：GitHub release [dsh-v0.3.0-rc.1](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.1)（中英双语，汇总自 v0.2.2-rc.5 以来的变更）。升级指南在上游仓库 `docs/upgrade-guide/v0.2.3-alpha.*/` 与 `docs/upgrade-guide/v0.3.0-alpha.1/`，共 78 篇（只算中文版）。
-- **插件源码不用改。** 要改的是依赖、peer 范围、engines、文档和一条本来就会失败的 e2e 测试。
+- **插件源码不用改。** 要改的是依赖、peer 范围、文档和一条本来就会失败的 e2e 测试。
 - 建议版本号 **0.3.0**：只支持 DSH 0.3.0 线，和 0.2.x 宿主不兼容（cordis、React、Node 的要求都变了），在 0.x 里应该升次版本号。0.2.x 宿主继续用 0.2.3。
 - 在隔离的 0.3.0-rc.1 宿主上实测通过：安装闸门、加载、headless 工具调用、`browser` 服务、审批钩子、Web 设置卡片的渲染与保存、RPC 通道。见 [验证记录](validation/2026-12-13-dsh-0.3.0-rc.1.md)。
 
@@ -18,7 +18,7 @@
 
 | 变更（升级指南） | 对本插件的影响 | 处理 |
 |---|---|---|
-| Node.js 最低 24.22.3 / 26.13.1（`node-24-22-3`） | 宿主的 engines 是 `^24.22.3 \|\| >=26.13.1`，插件也在这个 Node 里运行 | 需要改：`engines.node` 跟着改 |
+| Node.js 最低 24.22.3 / 26.13.1（`node-24-22-3`） | 宿主的 engines 是 `^24.22.3 \|\| >=26.13.1`，插件运行在宿主的 Node 里 | 不用改：`engines.node` 保持 `^22.19 \|\| >=24`，Node 要求由宿主声明，插件不重复；Node 22.24.0 下照 CI 步骤 `pnpm install --frozen-lockfile` 与 `pnpm verify` 都通过 |
 | Cordis 升到 4.2、schemastery 升到 3.20（发布说明“其他变更”） | 旧 peer `~4.0.4 \|\| ~4.1.0` 不含 4.2.0，安装闸门会拒绝 | 需要改：peer 改为 `~4.2.0`、schemastery `>=3.20.0 <4`，devDependencies 跟着升 |
 | 所有 `@deepseek-ai/dsh-*` 包到 0.3.0-rc.1 | 旧 peer 上界是 `<0.2.3-0`，0.3.0 宿主装不上 | 需要改：受管 peer 改为单段 `>=0.3.0-rc.1 <0.3.1-0`，`test:peers` 的基线跟着改 |
 | 客户端运行 React 19（`react-19-client-runtime`） | 设置卡片是 React 组件，从宿主模块表拿 React | 需要改：devDependencies 的 `react` / `react-dom` 升到 ^19.3.1，`@types/react*` 升到 ~19.3。源码没有用被移除的 API（`ReactDOM.render`、字符串 ref、`defaultProps` 等），`tsc` 一次通过 |
@@ -34,7 +34,7 @@
 
 ## 改了什么
 
-- `package.json`：版本号改为 `0.3.0`；受管 DSH peer 改为 `>=0.3.0-rc.1 <0.3.1-0`，Cordis `~4.2.0`，schemastery `>=3.20.0 <4`；devDependencies 改为 `0.3.0-rc.1` / cordis 4.2.0 / schemastery 3.20.0 / React 19.3；`engines.node` 改为 `^24.22.3 || >=26.13.1`。`dependencies` 里的 playwright 和 patchright 没动。
+- `package.json`：版本号改为 `0.3.0`；受管 DSH peer 改为 `>=0.3.0-rc.1 <0.3.1-0`，Cordis `~4.2.0`，schemastery `>=3.20.0 <4`；devDependencies 改为 `0.3.0-rc.1` / cordis 4.2.0 / schemastery 3.20.0 / React 19.3；`engines.node` 保持 `^22.19 || >=24` 不变。`dependencies` 里的 playwright 和 patchright 没动。
 - `pnpm-workspace.yaml`：`minimumReleaseAgeExclude` 换成这次新锁定的版本（这些包发布不到一天，否则被 pnpm 的发布时间策略拦下），去掉不再出现在锁文件里的 0.2.x 条目。`pnpm-lock.yaml` 重新生成。
 - `test/compat/check-peer-ranges.js`：受支持基线改为 `0.3.0-rc.1`；拒绝列表改为 0.2.x 各线、`0.3.0-alpha.1`、`0.3.1-rc.1`、`0.4.0-rc.1`；矩阵加上 0.3.0 线；自校验加了 6 条 0.3.0 线的已知行为。
 - `test/e2e/observe.test.ts`：修了一条本来就会失败的用例（在没改过的 0.2.3 上同样失败）。它要求页面顶部 60px 里有控件，只有前一个用例让页面停在滚动位置时才成立。现在先重新打开页面，再用 200px 的区域断言“只列出一部分控件”。
@@ -63,7 +63,7 @@ dsh-web MCP 经 `CLAUDE_WEB_BROWSER_MODULE` 加载 `~/codeproject/dsh-dev/worktr
 
 - 那是另一个工作树和分支，这次没有改动。它基于 0.2.3 的 master，自带 0.2.x 的 `node_modules`。
 - `standalone.ts` 按设计不 import `@deepseek-ai/cordis` 和 `@deepseek-ai/dsh-tools`，跟 DSH 宿主的版本无关；它会间接用到 `config.ts` 里的 schemastery。schemastery 3.20 下 `tsc` 和全部单测都通过，配置解析没有变化。
-- 以后把 `feat/mcp-server` rebase 到本分支上，需要注意两点：`engines.node` 会变成 `^24.22.3 || >=26.13.1`，这只产生警告，不阻止运行，但运行 MCP 的 Node 最好也升到 24.22.3 以上；另外要在那个工作树里重新 `pnpm install`。
+- 以后把 `feat/mcp-server` rebase 到本分支上，需要在那个工作树里重新 `pnpm install`（`engines.node` 没有变）。
 
 另外，dsh-web-search-pro 对 `@anweat/dsh-browser` 的 peer 是 `^0.2.0`，在 0.x 的语义下不包含 0.3.0。web-search-pro 迁移时要把它放宽到包含 0.3.0（例如 `^0.2.0 || ^0.3.0`），不然 0.3.0 宿主上两个插件一起装会报 peer 冲突。这件事归那个仓库处理，这里不改。
 

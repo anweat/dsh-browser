@@ -21,7 +21,7 @@ Security boundaries and the September 2026 review are in [AUDIT.md](https://gith
 
 | Plugin | DSH | Peer ranges |
 |---|---|---|
-| `0.3.0` (current) | the 0.3.0 line from `0.3.0-rc.1` (tested on 0.3.0-rc.1; later rcs and the 0.3.0 final release are admitted on the strength of rc.1 and have not been run); Node.js `^24.22.3 \|\| >=26.13.1` | DSH packages `>=0.3.0-rc.1 <0.3.1-0`; `@deepseek-ai/cordis` `~4.2.0`; `@deepseek-ai/schemastery` `>=3.20.0 <4` |
+| `0.3.0` (current) | the 0.3.0 line from `0.3.0-rc.1` (tested on 0.3.0-rc.1; later rcs and the 0.3.0 final release are admitted on the strength of rc.1 and have not been run); the host itself needs Node.js `^24.22.3 \|\| >=26.13.1` | DSH packages `>=0.3.0-rc.1 <0.3.1-0`; `@deepseek-ai/cordis` `~4.2.0`; `@deepseek-ai/schemastery` `>=3.20.0 <4` |
 | `0.2.3` (pin this on 0.2.x-line hosts) | `0.2.0-rc.2`, `0.2.1-rc.2` to `rc.5`, and the 0.2.2 line from `0.2.2-rc.1` | DSH packages `>=0.2.0-rc.2 <0.2.1-0 \|\| >=0.2.1-rc.2 <0.2.2-0 \|\| >=0.2.2-rc.1 <0.2.3-0`; `@deepseek-ai/cordis` `~4.0.4 \|\| ~4.1.0` |
 | `0.1.17` (pin this on 0.1.7-line hosts) | `dsh-v0.1.7-rc.2` | the older `browser_*` tool set |
 

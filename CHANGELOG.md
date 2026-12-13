@@ -19,9 +19,9 @@ DSH Desktop 上的升级方式见 [README 的 Desktop 安装](README.md#安装)�
 
 ## 0.3.0
 
-**摘要**：0.3.0 把插件迁到 DSH 0.3.0 线（cordis 4.2、React 19、Node ^24.22.3）。插件的工具、设置卡片和 `browser` 服务在 0.3.0-rc.1 上不用改源码就能用，所以这一版的改动是依赖、peer 范围、engines、文档和一条 e2e 测试。**谁应该升级**：所有在 DSH 0.3.0 线（`0.3.0-rc.1` 起）上的用户，包括 Desktop，因为 0.2.3 的 peer 范围不含 0.3.0，安装会被拒绝。**0.2.x 宿主上请继续用 0.2.3**，0.3.0 的 peer 范围不再包含 0.2.x。**已知限制**：0.3.0 正式版与后续 rc 靠 rc.1 的验证放行，没有在真实宿主上跑过；没有在 Electron Desktop 上实测，也没有和模型会话一起测过。
+**摘要**：0.3.0 把插件迁到 DSH 0.3.0 线（cordis 4.2、React 19、Node ^24.22.3）。插件的工具、设置卡片和 `browser` 服务在 0.3.0-rc.1 上不用改源码就能用，所以这一版的改动是依赖、peer 范围、文档和一条 e2e 测试。**谁应该升级**：所有在 DSH 0.3.0 线（`0.3.0-rc.1` 起）上的用户，包括 Desktop，因为 0.2.3 的 peer 范围不含 0.3.0，安装会被拒绝。**0.2.x 宿主上请继续用 0.2.3**，0.3.0 的 peer 范围不再包含 0.2.x。**已知限制**：0.3.0 正式版与后续 rc 靠 rc.1 的验证放行，没有在真实宿主上跑过；没有在 Electron Desktop 上实测，也没有和模型会话一起测过。
 
-**兼容**：实测 `dsh-v0.3.0-rc.1`（npm `@deepseek-ai/dsh@0.3.0-rc.1`，dist-tag `next`，cordis 4.2.0、schemastery 3.20.0，2026-12-13 验证）。受管 DSH peer 改为单段 `>=0.3.0-rc.1 <0.3.1-0`，Cordis `~4.2.0`，schemastery `>=3.20.0 <4`；`devDependencies` 升到 `0.3.0-rc.1` / cordis 4.2.0 / schemastery 3.20.0，React 与 `@types/react*` 升到 19.3（客户端在宿主模块表里拿到的是 React 19，插件不自带 React）。`engines.node` 跟随宿主改为 `^24.22.3 || >=26.13.1`。**上界是 `<0.3.1-0`，所以 0.3.0 正式版也被放行，它靠 rc.1 的验证放行。**
+**兼容**：实测 `dsh-v0.3.0-rc.1`（npm `@deepseek-ai/dsh@0.3.0-rc.1`，dist-tag `next`，cordis 4.2.0、schemastery 3.20.0，2026-12-13 验证）。受管 DSH peer 改为单段 `>=0.3.0-rc.1 <0.3.1-0`，Cordis `~4.2.0`，schemastery `>=3.20.0 <4`；`devDependencies` 升到 `0.3.0-rc.1` / cordis 4.2.0 / schemastery 3.20.0，React 与 `@types/react*` 升到 19.3（客户端在宿主模块表里拿到的是 React 19，插件不自带 React）。`engines.node` 保持 `^22.19 || >=24` 不变：插件运行在宿主的 Node 里，Node ^24.22.3 的要求由 0.3.0 宿主自己声明，插件不重复（也避免 Node 22 的 CI 每次报 engine 警告，与 dsh-web-search-pro 一致）。**上界是 `<0.3.1-0`，所以 0.3.0 正式版也被放行，它靠 rc.1 的验证放行。**
 
 **为什么源码不用改**（逐项对过 0.3.0 的升级指南，细节见 [docs/dsh-0.3.0-migration.md](docs/dsh-0.3.0-migration.md)）：
 

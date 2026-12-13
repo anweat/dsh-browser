@@ -30,7 +30,7 @@
     "LICENSE"
   ],
   "engines": {
-    "node": "^24.22.3 || >=26.13.1"
+    "node": "^22.19 || >=24"
   },
   "scripts": {
     "build": "node scripts/clean-lib.mjs && tsc -p tsconfig.json && tsdown",
