@@ -153,6 +153,19 @@ export declare function Dialog(props: {
     wide?: boolean;
     children: ReactNode;
 }): import("react").JSX.Element;
+/**
+ * An indeterminate progress bar for a call the card is waiting on, with a line that says what runs and for how long.
+ * The Host ships no progress primitive, so this is a native element on the `--dsw-alias-*` tokens. The plugin's calls
+ * report no partial progress, so the bar sweeps instead of filling (a fixed segment under `prefers-reduced-motion`).
+ * It stays hidden for the first `delayMs`, so a call that answers at once does not flash a bar.
+ */
+export declare function Progress(props: {
+    label: string;
+    startedAt: number;
+    elapsed: (seconds: number) => string;
+    delayMs?: number;
+    data?: string;
+}): import("react").JSX.Element | null;
 /** Primary and secondary buttons at the card's size. */
 export declare function Btn(props: {
     children: ReactNode;

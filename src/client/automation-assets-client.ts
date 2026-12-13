@@ -41,9 +41,23 @@ export interface EditorState {
   confirm?: PendingLeave
 }
 
+/**
+ * What a busy card is waiting for, so it can show a progress bar that says so. The plugin reports no partial progress
+ * for these calls (one RPC each), so the bar is indeterminate; `runs` says how many test runs one call makes.
+ */
+export interface AssetActivity {
+  kind: 'test' | 'save' | 'validate' | 'convert' | 'activate' | 'update'
+  /** When the call started (ms since epoch), for the elapsed-time line. */
+  startedAt: number
+  /** Test runs in this call: one input object is one run, an array of input sets is one run per set. */
+  runs?: number
+}
+
 export interface AutomationAssetsState {
   loading: boolean
   busy: boolean
+  /** Set while `busy`; cleared with it. */
+  activity?: AssetActivity
   failed: boolean
   error?: string
   snapshot?: AutomationAssetSnapshot
@@ -198,13 +212,13 @@ export class AutomationAssetsController {
         return
       }
       case 'fork': {
-        const draft = await this.run(() => this.call<AutomationAsset>('fork', { id: leave.id }))
+        const draft = await this.run(() => this.call<AutomationAsset>('fork', { id: leave.id }), 'update')
         if (draft) { await this.reloadSnapshot(); this.publish({ ...this.store.getSnapshot(), selected: draft, editor: this.editorFor(draft) }) }
         return
       }
       case 'convert': {
         const sourceName = this.store.getSnapshot().snapshot?.assets.find(entry => entry.id === leave.id)?.name ?? this.store.getSnapshot().selected?.name ?? ''
-        const result = await this.run(() => this.call<{ draft: AutomationAsset; pendingDisambiguation: unknown[]; notes: string[] }>('convert', { id: leave.id }))
+        const result = await this.run(() => this.call<{ draft: AutomationAsset; pendingDisambiguation: unknown[]; notes: string[] }>('convert', { id: leave.id }), 'convert')
         if (result) {
           await this.reloadSnapshot()
           this.publish({ ...this.store.getSnapshot(), selected: result.draft, editor: { ...this.editorFor(result.draft), converted: { sourceName, notes: result.notes } } })
@@ -231,7 +245,7 @@ export class AutomationAssetsController {
     if (selected?.status === 'active') { this.patchEditor({ notice: { kind: 'refused', message: 'active assets cannot be edited: create a repair draft first' } }); return undefined }
     const value = parsed.value
     if (selected?.id) value.id = selected.id
-    const saved = await this.run(() => this.call<AutomationAsset>('save', { asset: value }))
+    const saved = await this.run(() => this.call<AutomationAsset>('save', { asset: value }), 'save')
     if (!saved) return undefined
     await this.reloadSnapshot()
     this.publish({ ...this.store.getSnapshot(), selected: saved, editor: { ...this.editorFor(saved), notice: undefined } })
@@ -257,7 +271,7 @@ export class AutomationAssetsController {
     if (target.status !== 'draft') { this.patchEditor({ notice: { kind: 'refused', message: 'only drafts can be tested' } }); return }
     const id = target.id
     const revision = target.revision
-    this.publish({ ...this.store.getSnapshot(), busy: true })
+    this.publish({ ...this.store.getSnapshot(), busy: true, activity: { kind: 'test', startedAt: Date.now(), runs: parsedInputs.kind === 'sets' ? parsedInputs.sets.length : 1 } })
     try {
       // One object is one run on the session page; an array is 2 to 5 runs, each in a fresh context.
       const body = parsedInputs.kind === 'sets' ? { inputSets: parsedInputs.sets } : { inputs: parsedInputs.inputs }
@@ -279,7 +293,7 @@ export class AutomationAssetsController {
     const { selected } = this.store.getSnapshot()
     if (!selected) return
     if (this.dirty()) { this.patchEditor({ notice: { kind: 'refused', message: 'save and test your edits before activating' } }); return }
-    const activated = await this.run(() => this.call<AutomationAsset>('status', { id: selected.id, status: 'active', expectedRevision: selected.revision }))
+    const activated = await this.run(() => this.call<AutomationAsset>('status', { id: selected.id, status: 'active', expectedRevision: selected.revision }), 'activate')
     if (!activated) return
     await this.reloadSnapshot()
     this.publish({ ...this.store.getSnapshot(), selected: activated, editor: { ...this.editorFor(activated), notice: undefined } })
@@ -288,8 +302,8 @@ export class AutomationAssetsController {
   // --- plumbing ------------------------------------------------------------
 
   /** Run a call with the busy flag; a failure becomes the editor's notice. */
-  private async run<T>(fn: () => Promise<T>): Promise<T | undefined> {
-    this.publish({ ...this.store.getSnapshot(), busy: true })
+  private async run<T>(fn: () => Promise<T>, kind: AssetActivity['kind']): Promise<T | undefined> {
+    this.publish({ ...this.store.getSnapshot(), busy: true, activity: { kind, startedAt: Date.now() } })
     try {
       const value = await fn()
       this.publish({ ...this.store.getSnapshot(), busy: false })
@@ -308,7 +322,9 @@ export class AutomationAssetsController {
   }
 
   private async mutate(endpoint: string, payload: Record<string, unknown>): Promise<void> {
-    this.publish({ ...this.store.getSnapshot(), busy: true, failed: false, error: undefined })
+    const kind: AssetActivity['kind'] = endpoint === 'test' ? 'test' : endpoint === 'validate' ? 'validate' : endpoint === 'save' ? 'save' : 'update'
+    const runs = endpoint === 'test' ? (Array.isArray(payload.inputSets) ? payload.inputSets.length : 1) : undefined
+    this.publish({ ...this.store.getSnapshot(), busy: true, activity: { kind, startedAt: Date.now(), ...runs !== undefined ? { runs } : {} }, failed: false, error: undefined })
     const before = this.store.getSnapshot().selected
     try {
       const value = await this.call<unknown>(endpoint, payload)
@@ -342,5 +358,10 @@ export class AutomationAssetsController {
     this.publish({ ...this.store.getSnapshot(), loading: false, busy: false, failed: true, error: String(error instanceof Error ? error.message : error).slice(0, 300) })
   }
 
-  private publish(state: AutomationAssetsState): void { if (!this.disposed) this.store.set(state) }
+  private publish(state: AutomationAssetsState): void {
+    if (this.disposed) return
+    // The activity describes the running call only: every way of clearing `busy` clears it too.
+    if (!state.busy && state.activity) { const { activity: _activity, ...rest } = state; this.store.set(rest); return }
+    this.store.set(state)
+  }
 }

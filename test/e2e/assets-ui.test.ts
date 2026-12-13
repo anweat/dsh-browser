@@ -59,7 +59,7 @@ describe('the asset editor in a real browser', { skip: detection.ok ? false : (d
     return (endpoint: string, payload: unknown) => handler(endpoint, payload, new AbortController().signal, peer)
   }
 
-  async function openUi() {
+  async function openUi(options: { delay?: Record<string, number> } = {}) {
     const page = await uiBrowser.newPage({ viewport: { width: 1280, height: 1100 } })
     const errors: string[] = []
     page.on('pageerror', (error: Error) => errors.push(error.message))
@@ -67,6 +67,8 @@ describe('the asset editor in a real browser', { skip: detection.ok ? false : (d
     await page.exposeFunction('__rpc', async (endpoint: string, payload: string) => {
       const parsed = JSON.parse(payload)
       rpcLog.push({ endpoint, payload: parsed })
+      // A slow endpoint, for what the card shows while it waits (a real replay of several input sets takes this long).
+      if (options.delay?.[endpoint]) await new Promise(resolve => setTimeout(resolve, options.delay![endpoint]))
       return JSON.stringify(await handle(endpoint, parsed))
     })
     await page.setContent('<!doctype html><title>asset ui</title><div id="root"></div>')
@@ -376,6 +378,30 @@ describe('the asset editor in a real browser', { skip: detection.ok ? false : (d
     assert.match(selected, /textbox "Test inputs JSON/)
     assert.equal(await page.getByRole('textbox', { name: 'Asset editor (JSON)' }).count(), 1)
     assert.equal(await page.getByRole('textbox', { name: /^Test URL/ }).count(), 1)
+    assert.deepEqual(errors, [])
+    await page.close()
+  })
+
+  it('a slow real replay shows a progress bar that names the runs and counts the seconds, and it goes away when the replay answers', async (t) => {
+    if ('skip' in bundled) return t.skip(bundled.skip)
+    const draft = v2Search('Slow replay', '#results')
+    const { page, errors } = await openUi({ delay: { test: 2_600 } })
+    await page.getByRole('button', { name: new RegExp(draft.name) }).click()
+    await page.waitForFunction(() => (document.querySelector('#dsh-browser-asset-editor') as HTMLTextAreaElement).value.includes('Slow replay'))
+    await page.getByPlaceholder('Test URL (must match an allowed domain)').fill(url('search.html'))
+    await page.getByRole('textbox', { name: /^Test inputs JSON/ }).fill('[{"q":"ap"},{"q":"ab"}]')
+    await page.getByRole('button', { name: 'Runtime replay', exact: true }).click()
+    const bar = page.getByRole('progressbar', { name: 'Replaying for real: 2 input set(s), each opens the page and runs once' })
+    await bar.waitFor({ timeout: 2_000 })
+    assert.equal(await bar.getAttribute('aria-valuenow'), null, 'indeterminate: the plugin reports no partial progress')
+    const progress = page.locator('[data-dsb-progress="test"]')
+    await page.waitForFunction(() => /once[12] s$/.test(document.querySelector('[data-dsb-progress="test"]')?.textContent ?? ''))
+    const box = await progress.boundingBox()
+    assert.ok(box && box.height > 10 && box.width > 200, `the bar is laid out inside the editor dialog (${JSON.stringify(box)})`)
+    const sweep = await page.locator('.dsb-progress-track > span').evaluate((el: Element) => getComputedStyle(el).animationName)
+    assert.equal(sweep, 'dsb-progress-sweep')
+    await bar.waitFor({ state: 'detached', timeout: 10_000 })
+    assert.equal(await page.locator('[data-dsb-progress]').count(), 0)
     assert.deepEqual(errors, [])
     await page.close()
   })

@@ -373,6 +373,13 @@ export declare const zh: {
     readonly assetActivate: "激活";
     readonly assetArchive: "归档";
     readonly assetSaveDraft: "保存草稿";
+    readonly progressTest: "正在真实回放：{n} 组输入，每组打开页面并执行一遍";
+    readonly progressSave: "正在保存草稿";
+    readonly progressValidate: "正在静态校验";
+    readonly progressConvert: "正在转换为新格式";
+    readonly progressActivate: "正在激活";
+    readonly progressUpdate: "正在处理";
+    readonly progressElapsed: "已用 {s} 秒";
     readonly assetSaveAndTest: "保存并测试";
     readonly assetUnsaved: "有未保存的修改：测试与激活不会使用它们，直到保存。";
     readonly assetLeaveTitle: "有未保存的修改，离开会丢失它们。";

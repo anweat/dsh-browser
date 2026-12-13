@@ -3,7 +3,7 @@
 #   dsh plugin --profile <name> add @anweat/dsh-browser
 # then boot the profile (the web profile has HMR disabled, so a restart applies it).
 #
-# Supports the DSH 0.3.0 line from 0.3.0-rc.1 (see the peer ranges in package.json). DSH 0.2.x hosts: use @anweat/dsh-browser@0.2.3.
+# Supports the DSH 0.3.0 line from 0.3.0-rc.1 (see engines.dsh and the peer ranges in package.json). DSH 0.2.x hosts: use @anweat/dsh-browser@0.2.3.
 #
 # Login state: prefer named `authProfiles` with explicit `allowedDomains` (see
 # README). `storageStatePath` remains as a legacy global fallback.
@@ -13,8 +13,8 @@
 # target row's whole `config`. So this insert row carries no config: the Config schema
 # defaults supply the initial values and the profile row holds the saved settings.
 #
-# Settings: everything under `config` of that row is editable in the settings card (DSH 0.3.0: sidebar
-# Plugins -> @anweat/dsh-browser): a status summary, nine collapsible groups (only "Common" is open), drop-downs and switches for the choices,
+# Settings: everything under `config` of that row is editable in the settings card (DSH 0.3.0: sidebar Plugins,
+# then @anweat/dsh-browser; the card is below the README on its details page): a status summary, nine collapsible groups (only "Common" is open), drop-downs and switches for the choices,
 # lists with dialogs for login profiles / prompts / assets, and a save bar. The README's "配置" section lists every key
 # with its allowed values, default and risk as comments; the card's "Advanced: text mode" prints the same, in your language.
 #

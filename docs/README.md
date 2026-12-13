@@ -2,7 +2,7 @@
 
 [返回 README](../README.md) ｜ [English README](../README.en.md) ｜ [CHANGELOG](../CHANGELOG.md)
 
-`@anweat/dsh-browser` 0.3.0 的文档。README 是入口（安装、第一次使用、快速示例）；这里按主题列出其余文档。`docs/` 不随 npm 包发布。
+`@anweat/dsh-browser` 0.3.1 的文档。README 是入口（安装、第一次使用、快速示例）；这里按主题列出其余文档。`docs/` 不随 npm 包发布。
 
 ## 用户指南（docs/guide/，中文）
 
@@ -41,6 +41,7 @@
 | [2026-10-28-compat-dist.md](validation/2026-10-28-compat-dist.md) | 0.2.2 发布前：DSH 0.2.0-rc.2 / 0.2.1-rc.x 兼容与 npm 分发 |
 | [2026-10-30-dsh-rc5.md](validation/2026-10-30-dsh-rc5.md) | 0.2.2：DSH 0.2.1-rc.5 宿主上的干净安装、headless、Web 设置卡片（插件无改动） |
 | [2026-11-09-dsh-0.2.2-public-api.md](validation/2026-11-09-dsh-0.2.2-public-api.md) | 设置卡片 RPC 通道改走公开 API（#49），0.2.0-rc.2 / 0.2.1-rc.5 / 0.2.2-rc.1 三个宿主上的复验 |
+| [2026-12-13-dsh-0.3.1-followups.md](validation/2026-12-13-dsh-0.3.1-followups.md) | 0.3.1：`engines.dsh` 的安装闸门（正例与反例）、插件详情页里卡片的位置、资产真实回放的进度条，均在 DSH 0.3.0-rc.1 宿主上 |
 | [2026-12-13-dsh-0.3.0-rc.1.md](validation/2026-12-13-dsh-0.3.0-rc.1.md) | 0.3.0：DSH 0.3.0-rc.1（cordis 4.2、React 19）宿主上的安装闸门、headless 工具调用、Web 设置卡片 |
 | [2026-11-05-dsh-0.2.2.md](validation/2026-11-05-dsh-0.2.2.md) | 0.2.2：DSH 0.2.2-rc.1（cordis 4.1）宿主上的安装闸门、完整工具调用、Web 设置卡片，以及设置卡片 RPC 通道的修复 |
 

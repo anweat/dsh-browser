@@ -36,6 +36,8 @@ export interface RenderOptions {
   configWarnings?: string[]
   /** What the plugin's `runtime` endpoint reports (which browser would launch, whether OpenCLI is installed). */
   runtime?: Record<string, unknown>
+  /** Fields merged over the automation-assets state (for example `busy` and an `activity`). */
+  assets?: Record<string, unknown>
 }
 
 export function renderCard(options: RenderOptions = {}): { html: string; missingKeys: string[] } {
@@ -64,6 +66,7 @@ export function renderCard(options: RenderOptions = {}): { html: string; missing
     },
     selected: options.selected,
     editor: { text: options.selected ? '{"kind":"recipe","name":"x"}' : '', baseline: options.selected ? '{"kind":"recipe","name":"x"}' : '', testUrl: '', testInputs: '{}', ...options.editor },
+    ...options.assets,
   }
   const status = { loading: false, failed: false, status: options.prompts, defaults: options.promptsDefaults, defaultTexts: options.promptDefaults }
   const policyState = { loading: false, failed: false, ...options.runtime ? { runtime: options.runtime } : {}, report: {

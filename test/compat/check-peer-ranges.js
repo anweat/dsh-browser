@@ -10,6 +10,10 @@
  * 只满足前者、不满足后者，在用户机器上表现为 `dsh plugin add` 报 ERESOLVE，
  * 而 DSH 自己的组装日志看起来是正常的 —— 所以这里两个都查。
  *
+ * 另查 `engines.dsh`：DSH 0.3.0 起宿主只要看到它就**只看它**、不再逐个查 peer（app-boot 的
+ * plugin-compatibility.ts，同样是 includePrerelease 的 satisfies）；0.2.x 宿主不认它、仍查 peer。插件市场
+ * 索引也读这个字段。所以它必须存在、和每个受管 peer 写成同一个范围，并对同一组基线给出同样的结论。
+ *
  * 用法：
  *   node test/compat/check-peer-ranges.js                    # 检查本仓库：受支持基线必须通过，已放弃/未验证的版本必须被拒绝
  *   node test/compat/check-peer-ranges.js 0.2.1-rc.2         # 只检查指定宿主版本（必须通过）
@@ -272,6 +276,28 @@ if (gated.length === 0) {
 
 let bad = 0
 const report = { package: manifest.name, version: manifest.version, checks: [] }
+
+// engines.dsh：0.3.0 宿主的唯一依据，必须和 peer 写成同一个范围（兼容声明只有一处真相，peer 留给 npm/pnpm 解析）。
+const enginesDsh = manifest.engines?.dsh
+if (typeof enginesDsh !== 'string' || enginesDsh.trim() === '') {
+  console.error('  FAIL(engines) package.json 缺少 engines.dsh：0.3.0 宿主与插件市场靠它判断兼容')
+  bad += 1
+} else {
+  const drift = gated.filter(([, range]) => range !== enginesDsh)
+  for (const [name, range] of drift) {
+    console.error(`  FAIL(engines) ${name} "${range}" 与 engines.dsh "${enginesDsh}" 不一致：改一处要两处一起改`)
+    bad += 1
+  }
+  const rejectedEngines = versions.length > 0 ? [] : REJECTED_BASELINES
+  for (const version of targets) {
+    if (!satisfies(version, enginesDsh, { includePrerelease: true })) { console.error(`  FAIL(engines) ${version} 不满足 engines.dsh "${enginesDsh}"`); bad += 1 }
+  }
+  for (const version of rejectedEngines) {
+    if (satisfies(version, enginesDsh, { includePrerelease: true })) { console.error(`  FAIL(engines) ${version} 不应满足 engines.dsh "${enginesDsh}"`); bad += 1 }
+  }
+  report.engines = { dsh: enginesDsh, matchesPeers: drift.length === 0 }
+  if (!json && drift.length === 0) console.log(`  engines.dsh "${enginesDsh}" 与 ${gated.length} 个 dsh peer 一致`)
+}
 for (const version of targets) {
   const rows = evaluate(manifest, version)
   report.checks.push({ version, peers: rows })

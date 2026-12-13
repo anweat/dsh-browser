@@ -56,6 +56,9 @@ export declare const styles: {
     readonly assetTestForm: "dsb-asset-test-form";
     readonly assetEditor: "dsb-asset-editor";
     readonly invalidInput: "dsb-invalid-input";
+    readonly progress: "dsb-progress";
+    readonly progressHead: "dsb-progress-head";
+    readonly progressTrack: "dsb-progress-track";
 };
 /**
  * Inject the card's stylesheet, or refresh it in place. A Host that hot-reloads the plugin keeps the page (and the

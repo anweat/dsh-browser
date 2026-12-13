@@ -14,7 +14,7 @@ import { credentialView, identicalOutputPairs, inputSetLines, isDirty, shortHash
 import type { AssetNoticeKind } from './automation-assets-client.ts'
 import { fill, type Card } from './field-rows.tsx'
 import { styles as css } from './styles.ts'
-import { Badge, Btn, Dialog, Group, Item, type Tone } from './ui-kit.tsx'
+import { Badge, Btn, Dialog, Group, Item, Progress, type Tone } from './ui-kit.tsx'
 
 const STATUS_TONE: Record<string, Tone> = { active: 'success', draft: 'info', archived: 'outline' }
 
@@ -48,12 +48,18 @@ export function AssetsGroup({ card }: { card: Card }) {
   const convertible = !!selected && selected.kind === 'recipe' && (selected.schemaVersion ?? 1) === 1
   const editing = !!selected || editor.text !== ''
   const open = (id: string) => card.requestSelectAutomationAsset(id)
+  const activity = state.busy ? state.activity : undefined
+  const progressKey = ({ test: 'progressTest', save: 'progressSave', validate: 'progressValidate', convert: 'progressConvert', activate: 'progressActivate', update: 'progressUpdate' } as const)
+  // A real replay can take many seconds (it launches a browser and runs every input set); the bar says that it is still running.
+  const progress = activity ? <Progress key={activity.startedAt} data={activity.kind} startedAt={activity.startedAt}
+    label={fill(t(progressKey[activity.kind]), { n: activity.runs ?? 1 })} elapsed={s => fill(t('progressElapsed'), { s })} /> : null
 
   return <Group id="assets" title={t('groupAssets')} summary={t('groupAssetsSub')} badges={assets.length ? <Badge tone="neutral">{assets.length}</Badge> : null}>
     <div className={css.stack} data-dsh-browser-assets>
       <p className={css.rowHint}>{t('assetLibraryHint')}</p>
       {state.loading ? <p className={css.notice}>{t('assetLoading')}</p> : null}
       {state.failed ? <p className={css.failed} role="alert">{state.error || t('assetFailed')}</p> : null}
+      {editing ? null : progress}
       {candidates.length ? <div className={css.list} data-dsb-asset-candidates>{candidates.map(candidate => <Item key={candidate.id} data={candidate.id} title={candidate.title}
         meta={`${candidate.domain} · ${candidate.successfulRuns} ${t('assetRuns')} · ${candidate.distinctSessions} ${t('assetSessions')}`}
         badges={<Badge tone="info">{t('assetSuggestions')}</Badge>}
@@ -101,6 +107,7 @@ export function AssetsGroup({ card }: { card: Card }) {
         {editor.notice ? <p className={css.failed} role="alert" data-dsh-browser-notice={editor.notice.kind}>{noticeLabel(editor.notice.kind)}{editor.notice.message}{editor.notice.code ? ` [${editor.notice.code}]` : ''}</p> : <p className={css.hint}>{dirty ? t('assetUnsaved') : t('assetSourceBoundary')}</p>}
         {draft || !selected ? <div className={css.assetTestForm}><input className={css.input} value={editor.testUrl} aria-label={t('assetTestUrl')} placeholder={t('assetTestUrl')} onChange={event => card.setAssetTestUrl(event.currentTarget.value)} /><textarea className={`${css.input} ${css.textarea} ${css.code}`} rows={3} value={editor.testInputs} spellCheck={false} aria-label={t('assetTestInputs')} onChange={event => card.setAssetTestInputs(event.currentTarget.value)} /></div> : null}
         {shortfall ? <p className={css.hint} role="note" data-dsh-browser-activation-hint>{shortfallText}</p> : null}
+        {editing ? progress : null}
         <div className={css.actions}>
           {selected ? <Btn disabled={state.busy || dirty} onClick={() => card.validateAutomationAsset(selected.id)}>{t('assetValidate')}</Btn> : null}
           {draft || !selected ? <Btn disabled={state.busy || !editor.testUrl.trim() || !editor.text} onClick={() => void card.saveAndTestAutomationAsset()}>{saveFirst ? t('assetSaveAndTest') : t('assetTest')}</Btn> : null}

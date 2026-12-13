@@ -47,9 +47,22 @@ export interface EditorState {
     /** Set while unsaved edits stand between the person and what they asked for. */
     confirm?: PendingLeave;
 }
+/**
+ * What a busy card is waiting for, so it can show a progress bar that says so. The plugin reports no partial progress
+ * for these calls (one RPC each), so the bar is indeterminate; `runs` says how many test runs one call makes.
+ */
+export interface AssetActivity {
+    kind: 'test' | 'save' | 'validate' | 'convert' | 'activate' | 'update';
+    /** When the call started (ms since epoch), for the elapsed-time line. */
+    startedAt: number;
+    /** Test runs in this call: one input object is one run, an array of input sets is one run per set. */
+    runs?: number;
+}
 export interface AutomationAssetsState {
     loading: boolean;
     busy: boolean;
+    /** Set while `busy`; cleared with it. */
+    activity?: AssetActivity;
     failed: boolean;
     error?: string;
     snapshot?: AutomationAssetSnapshot;

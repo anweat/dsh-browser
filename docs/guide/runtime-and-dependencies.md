@@ -1,6 +1,6 @@
 # 内核与依赖
 
-> 适用版本：`@anweat/dsh-browser` 0.3.0 ｜ [返回 README](../../README.md)
+> 适用版本：`@anweat/dsh-browser` 0.3.1 ｜ [返回 README](../../README.md)
 
 ## 浏览器怎么选
 
@@ -10,7 +10,7 @@
 - 都没有：选一条——① 装 Chrome 或 Edge；② 让模型调用 `runtime.install` 动作（下载 Playwright Chromium，约 190 MB，磁盘占用约 600 MB，会询问审批）；③ 终端里 `node "<profile>/node_modules/playwright/cli.js" install chromium`（准确路径写在错误信息和 `runtime.status.browser.installAdvice` 里；如果设置了 `PLAYWRIGHT_BROWSERS_PATH`，命令里会带上它）；④ 在设置里填 `executablePath`。
 - 开了 `autoInstall: true` 的人：缺 Chromium 时仍然自动下载（不会改用系统 Chrome），行为同以前。
 
-设置卡片顶部的状态摘要会直接说明运行环境：
+设置卡片（位置见 [设置卡片](settings-card.md)）顶部的状态摘要会直接说明运行环境：
 
 - 没有任何可启动的浏览器：红色徽章“没有可用浏览器”，点“查看详情”有可照做的步骤；
 - 用的是系统 Chrome / Edge（Playwright 的 Chromium 没下载过）：徽章“浏览器：系统 Chrome / Edge”，这是正常状态，什么都不用做；

@@ -71,13 +71,13 @@ dsh-web MCP 经 `CLAUDE_WEB_BROWSER_MODULE` 加载 `~/codeproject/dsh-dev/worktr
 
 按对本插件的价值排列：
 
-1. **插件配置可以在前端读，volatile 配置实时同步**（“原 Cordis 插件配置……同时支持前端读取”）。卡片现在经 `/dsh-browser-assets` RPC 读运行状态与提示词，其中一部分可以改为直接读同步过来的 Config，少一条自建通道。
+1. **插件配置可以在前端读，volatile 配置实时同步**（“原 Cordis 插件配置……同时支持前端读取”）。卡片现在经 `/dsh-browser-assets` RPC 读运行状态与提示词，其中一部分可以改为直接读同步过来的 Config，少一条自建通道。（0.3.1 评估后不做：卡片读写配置本来就走宿主的 `configForms`，RPC 读的都是后端才算得出的运行状态，见 CHANGELOG 0.3.1。）
 2. **插件标准化连接鉴权 API**（远程连接设置那一条，上游提交 `refactor(connection): add connection auth provider`）。`/dsh-browser-assets` 现在靠 `connection.rpc.handle` 和一个派生 Context 绕开 cordis 4.1 的检查；0.3.0 宿主已经改成 `owner.get("webServer")`，等 0.2.x 支持完全放下后，可以去掉 `connectionWithWebServer` 这层绕路。
 3. **工具定义的 `guidance`**（`tool-registry-roots`）：工具的提示词段落放在定义里，只在工具可调用时显示。`browser_index` 根说明和 skill 提示可以考虑迁过去，减少常驻上下文。
 4. **`AgentToolRegistry` 按 Agent 提供工具**：可以按 Agent 或预设决定暴露 indexed 还是 flat 工具面，以及只读模式下是否出现 `browser_call`，不用重启 profile。
 5. **PTC 默认持久化 scoped REPL**：模型可以在 `run_code` 里连续调用 `browser_call`。值得补一次带模型的实测，确认审批提示在 PTC 内的体验（按动作提示，而不是只提示 `run_code`）。
 6. **`@` 引用已安装插件**：用户能在对话里 `@dsh-browser`，智能体会看到版本、安装位置和启用状态。README 可以提一句。
-7. **插件开发指引：耗时操作显示进度条**。`runtime.install`（下载 Playwright Chromium）在卡片里没有进度条，可以补上。
+7. **插件开发指引：耗时操作显示进度条**。`runtime.install`（下载 Playwright Chromium）在卡片里没有进度条，可以补上。（0.3.1：`runtime.install` 只是模型调用的动作，卡片里没有安装入口，`dsh-tools` 也没有工具进度接口；进度条加在卡片里真正耗时的资产真实回放等调用上。）
 8. **`ui-primitives` / `ui-slots` 的推荐 import 改为 `<包名>/client`**。现在包根 import 仍兼容，但上游说导出会逐步收缩，下一版可以换掉。
 9. **`cordis_inspect` 能查询运行中的 DSH 版本**：排障时可以写进文档。
 10. **插件市场支持 Git 仓库来源**：如果 anweat 不发 npm、只发 GitHub release，可以评估让用户直接从 GitHub 仓库安装。
