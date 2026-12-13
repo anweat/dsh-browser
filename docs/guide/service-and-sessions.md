@@ -63,3 +63,26 @@ cookie 与 storage，跨 session 串号正是要防的事。
 `dsh-web-search-pro`（0.2.x）是本插件的可选搭档：它的 `read.snapshot`、`read.fetch mode=playwright`、搜索页类平台和 OpenCLI 后备后端都走本插件的 `browser` 服务；网页搜索、证据管线和 CLI 平台不需要浏览器。两者可独立安装，没有 dsh-browser 时这些浏览器类能力不可用。
 
 Web Search Pro **没有**把 `browser` 写进 `inject`（Cordis 4.0.x 把声明的每个 `inject` 都当作必需，没有可选写法，会让它在没装浏览器插件时一直挂起），而是在每次调用时用 `ctx.get('browser')` 读取，所以挂载顺序不用手动控制。Web Search Pro 0.2+ 只支持本插件 0.2.x，旧的 0.1.x 会被识别为不支持。
+
+## 不经 DSH 使用（standalone 入口）
+
+0.3.1 起，`@anweat/dsh-browser/standalone` 是一个不需要 DSH 宿主的入口，给 MCP 服务器之类的宿主用（dsh-web 的 MCP 浏览器工具就用它）。它不 import `@deepseek-ai/cordis` 和 `@deepseek-ai/dsh-tools`（有测试检查），DSH 插件入口不变。
+
+```js
+import { createStandaloneBrowser } from '@anweat/dsh-browser/standalone'
+
+const browser = createStandaloneBrowser({
+  dataDir: '/path/to/data',          // 截图、下载、登录态、策略覆盖层、自动化资产都放这里，不读写 $DSH_HOME
+  config: { headless: true },        // 与 DSH 里 browser 条目相同的扁平键
+  ask: 'allow',                      // DSH 会询问的调用：allow = 由宿主自己对 browser_call 的权限提示负责；deny = 一律拒绝
+})
+for (const tool of browser.tools) {  // browser_index、browser_call
+  // tool.name、tool.description、tool.inputSchema（标准 JSON Schema）、tool.annotations、tool.handler(args)
+}
+// browser.service 就是 DSH 里的 `browser` 服务；用完 await browser.close()
+```
+
+- 放宽浏览器限制（审批类别 `policy`）在 `ask: 'allow'` 下默认仍被拒绝，除非同时给 `policyAsk: 'allow'`。
+- 浏览器在第一次需要它的动作时才启动。
+- 依赖：除了随包安装的 `playwright` / `patchright`，还要装 `@deepseek-ai/schemastery`（`>=3.20.0 <4`，解析配置用；在 DSH 里由宿主提供，所以它是可选 peer）。没装时 import 会报 `Cannot find package '@deepseek-ai/schemastery'`。
+- 和 `feat/mcp-server` 分支上的版本相比，`browser_index` 根视图的运行状态少了 `opencliVersion`：那个分支在装了不支持的 OpenCLI 时会写出它的版本，依赖还没合并的 OpenCLI 2.x 支持（PR #51）。#51 合并时要在 `src/standalone.ts` 里补回 `...status.opencliUnsupported ? { opencliVersion: status.opencliVersion } : {}`。

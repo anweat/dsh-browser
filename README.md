@@ -55,6 +55,8 @@ pnpm pack && dsh plugin --profile web add ./anweat-dsh-browser-0.2.3.tgz
 
 本地源码 checkout 的版本号可能与已发布的有出入，需要在 profile 的 `pnpm-workspace.yaml` 里对齐版本后重装。`dsh plugin add` 在 pnpm 11 下应当直接成功、退出码 0；排障时才需要手改 profile 的 `package.json`。
 
+**不经 DSH 使用**（0.3.1 起）：`@anweat/dsh-browser/standalone` 不依赖 Cordis 和 dsh 工具注册表，给出 `browser` 服务和 `browser_index` / `browser_call` 两个带标准 JSON Schema 的工具定义，供 MCP 服务器之类的宿主注册；数据都放在调用方给的目录里，不读写 `$DSH_HOME`。用法见 [`browser` 服务与 session 隔离](https://github.com/anweat/dsh-browser/blob/master/docs/guide/service-and-sessions.md#不经-dsh-使用standalone-入口)。
+
 ## 第一次使用
 
 1. **重启后找到设置卡片**：左侧栏点“插件”，在“已安装插件”里点 `@anweat/dsh-browser` 进入详情页，往下滚过包说明和 README 开头就是设置卡片；启用开关和“卸载”在详情页右上角。DSH 0.3.0 起设置窗口不再有插件入口。卡片顶部的**状态摘要**（标着“当前状态”）直接说明运行环境：

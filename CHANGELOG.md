@@ -19,7 +19,7 @@ DSH Desktop 上的升级方式见 [README 的 Desktop 安装](README.md#安装)�
 
 ## 0.3.1
 
-**摘要**：0.3.1 跟进 DSH 0.3.0 的几项新特性：声明 `engines.dsh`，文档按 0.3.0 的插件页写清设置卡片在哪，自动化资产的真实回放等耗时调用在卡片里显示进度条。支持的宿主与 0.3.0 相同，配置键、工具和 `browser` 服务都没有变。**谁应该升级**：0.3.0 线宿主上的所有用户；不升级也没有功能损失，只是看不到进度条。**已知限制**：同 0.3.0，只在 0.3.0-rc.1 上实测，没有在 Electron Desktop 上测。
+**摘要**：0.3.1 跟进 DSH 0.3.0 的几项新特性：声明 `engines.dsh`，文档按 0.3.0 的插件页写清设置卡片在哪，自动化资产的真实回放等耗时调用在卡片里显示进度条；另外新增不需要 DSH 宿主的 `@anweat/dsh-browser/standalone` 入口，给 MCP 服务器用。支持的宿主与 0.3.0 相同，配置键、工具和 `browser` 服务都没有变。**谁应该升级**：0.3.0 线宿主上的所有用户；不升级也没有功能损失，只是看不到进度条。**已知限制**：同 0.3.0，只在 0.3.0-rc.1 上实测，没有在 Electron Desktop 上测。
 
 **兼容**：与 0.3.0 相同，DSH `0.3.0-rc.1` 起的 0.3.0 线。新增 `engines.dsh: ">=0.3.0-rc.1 <0.3.1-0"`，与受管 DSH peer 逐字相同。0.3.0 宿主看到 `engines.dsh` 就只看它，不再逐个查 peer；插件市场索引也读这个字段。peer 保留，因为 npm / pnpm 解析依赖要用它。`test:peers` 现在还断言 `engines.dsh` 存在、与每个受管 peer 相同，并对受支持和被拒绝的基线给出同样的结论。
 
@@ -27,6 +27,7 @@ DSH Desktop 上的升级方式见 [README 的 Desktop 安装](README.md#安装)�
 
 - **`engines.dsh`**：见上。
 - **进度条**：设置卡片“自动化资产”里，等插件答复的调用（真实回放、保存草稿、静态校验、转换为 v2、激活，以及候选的总结 / 忽略）会显示进度条和一行说明，例如“正在真实回放：2 组输入，每组打开页面并执行一遍 · 已用 5 秒”。不到 0.4 秒就返回的调用不显示，免得一闪而过。插件对这些调用不报告中间进度（每个都是一次 RPC），所以进度条是不定态：来回滑动，系统开启“减弱动态效果”时改为静止的一段；秒数说明调用还在运行。宿主的 `ui-primitives` 没有进度条组件，所以用原生元素加 `--dsw-alias-*` 主题变量实现，深浅色主题都跟随宿主。
+- **standalone 入口**：新增导出 `@anweat/dsh-browser/standalone`（`lib/standalone.js`），不需要 DSH 宿主就能建出 `browser` 服务和 `browser_index` / `browser_call` 两个工具定义（输入是标准 JSON Schema），给 MCP 服务器之类的宿主注册；数据都放在调用方给的目录里，不读写 `$DSH_HOME`。来自本地 `feat/mcp-server` 分支的最后一个提交，单独搬过来，没有带上它下面那 5 个还没合并的 PR（#51–#55）。因此根视图的运行状态里少了 `opencliVersion`（`opencliUnsupported` 时才写），它依赖 #51 的 OpenCLI 2.x 支持，#51 合并时补回。用法和依赖（要另装 `@deepseek-ai/schemastery`）见 [docs/guide/service-and-sessions.md](docs/guide/service-and-sessions.md#不经-dsh-使用standalone-入口)。
 - **文档**：README 中英文、`docs/guide/settings-card.md` 和 `cordis.patch.yml` 的注释按 0.3.0 的实际界面写清卡片位置：左侧栏“插件” → “已安装插件”里的 `@anweat/dsh-browser` → 详情页，卡片在包说明和 README 开头下面，第一行是“当前状态”，启用开关和“卸载”在详情页右上角。兼容性表与 `docs/dev/host-compat.md` 写明 `engines.dsh`。
 
 **评估过、没有做的跟进项**：
@@ -36,7 +37,7 @@ DSH Desktop 上的升级方式见 [README 的 Desktop 安装](README.md#安装)�
 
 **测试**：新增 `test/automation-assets-client.test.ts` 一项（busy 期间记录在等什么、几组测试，busy 结束就清掉）、`test/settings-card-render.test.ts` 一项（进度条的文案、中英文、不定态没有 `aria-valuenow`、刚开始和已结束时不显示）、`test/e2e/assets-ui.test.ts` 一项（真实浏览器里把 `test` 接口拖慢 2.6 秒，进度条出现、秒数在走、动画在跑、答复后消失）。
 
-**验证**：隔离 `DSH_HOME` 里的 0.3.0-rc.1 宿主上，`dsh plugin add file:<tgz>` 通过；把 `engines.dsh` 改成不含 rc.1、peer 不变的包被拒绝，报错点名 `engines.dsh`。Web 插件详情页里卡片位置与文档一致；真实回放 example.com 的两组输入时，进度条显示 8 秒、秒数逐秒增加、颜色取自宿主主题，答复后消失，控制台 0 错误。`pnpm run verify`（466 项单测）与 `pnpm run test:e2e`（97 项）在 Node 24.24.0 上通过。记录见 [docs/validation/2026-12-13-dsh-0.3.1-followups.md](docs/validation/2026-12-13-dsh-0.3.1-followups.md)。
+**验证**：隔离 `DSH_HOME` 里的 0.3.0-rc.1 宿主上，`dsh plugin add file:<tgz>` 通过；把 `engines.dsh` 改成不含 rc.1、peer 不变的包被拒绝，报错点名 `engines.dsh`。Web 插件详情页里卡片位置与文档一致；真实回放 example.com 的两组输入时，进度条显示 8 秒、秒数逐秒增加、颜色取自宿主主题，答复后消失，控制台 0 错误。`pnpm run verify`（469 项单测）与 `pnpm run test:e2e`（97 项）在 Node 24.24.0 上通过；standalone 入口另用 `pnpm pack` 出的包在一个空目录里装上，纯 Node 下 `browser_index`、`target.open`、`observe.read`、`target.close` 都正常。记录见 [docs/validation/2026-12-13-dsh-0.3.1-followups.md](docs/validation/2026-12-13-dsh-0.3.1-followups.md)。
 
 **升级**：0.3.0 宿主上 `dsh plugin --profile <name> add @anweat/dsh-browser@0.3.1`，然后完整重启 profile。不需要改配置。
 
