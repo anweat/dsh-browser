@@ -278,3 +278,24 @@ test('the status summary says when no browser can launch (a warning), when a sys
   // Switched off in the settings: the badge says off, not "not installed".
   assert.match(renderCard!({ fieldTexts: { opencliEnabled: 'false' }, runtime: { ...found, opencli: { enabled: false, installed: false } } }).html, /OpenCLI off/)
 })
+
+test('a long asset call shows a progress bar that names what runs and for how long; a call that answers at once shows none', (t) => {
+  if (skip) return t.skip(skip)
+  const testing = { busy: true, activity: { kind: 'test', startedAt: Date.now() - 12_400, runs: 3 } }
+  const inDialog = renderCard!({ selected: draft, editor: { testUrl: 'https://example.com/' }, assets: testing }).html
+  assert.match(inDialog, /data-dsb-progress="test"/)
+  assert.match(inDialog, /role="progressbar" aria-label="Replaying for real: 3 input set\(s\), each opens the page and runs once"/)
+  assert.match(inDialog, />12 s</)
+  // Indeterminate: the plugin reports no partial progress, so the bar must not claim a value.
+  assert.doesNotMatch(inDialog, /aria-valuenow/)
+  assert.equal(inDialog.match(/data-dsb-progress=/g)?.length, 1, 'only inside the open editor, not also above the list')
+
+  const zh = renderCard!({ locale: 'zh', selected: draft, editor: { testUrl: 'https://example.com/' }, assets: testing }).html
+  assert.match(zh, /正在真实回放：3 组输入/)
+  assert.match(zh, />已用 12 秒</)
+
+  // Without the editor open (a candidate being summarized), the bar sits above the list.
+  assert.match(renderCard!({ assets: { busy: true, activity: { kind: 'update', startedAt: Date.now() - 2_000 } } }).html, /data-dsb-progress="update"/)
+  assert.doesNotMatch(renderCard!({ selected: draft, assets: { busy: true, activity: { kind: 'save', startedAt: Date.now() } } }).html, /data-dsb-progress=/)
+  assert.doesNotMatch(renderCard!({ selected: draft, assets: { busy: false, activity: { kind: 'save', startedAt: Date.now() - 5_000 } } }).html, /data-dsb-progress=/)
+})

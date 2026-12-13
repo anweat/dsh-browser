@@ -21,7 +21,7 @@ Security boundaries and the September 2026 review are in [AUDIT.md](https://gith
 
 | Plugin | DSH | Peer ranges |
 |---|---|---|
-| `0.3.0` (current) | the 0.3.0 line from `0.3.0-rc.1` (tested on 0.3.0-rc.1; later rcs and the 0.3.0 final release are admitted on the strength of rc.1 and have not been run); the host itself needs Node.js `^24.22.3 \|\| >=26.13.1` | DSH packages `>=0.3.0-rc.1 <0.3.1-0`; `@deepseek-ai/cordis` `~4.2.0`; `@deepseek-ai/schemastery` `>=3.20.0 <4` |
+| `0.3.1` (current), `0.3.0` | the 0.3.0 line from `0.3.0-rc.1` (tested on 0.3.0-rc.1; later rcs and the 0.3.0 final release are admitted on the strength of rc.1 and have not been run); the host itself needs Node.js `^24.22.3 \|\| >=26.13.1` | `engines.dsh` and the DSH package peers are both `>=0.3.0-rc.1 <0.3.1-0` (`engines.dsh` is declared from 0.3.1; a 0.3.0 host reads only that); `@deepseek-ai/cordis` `~4.2.0`; `@deepseek-ai/schemastery` `>=3.20.0 <4` |
 | `0.2.3` (pin this on 0.2.x-line hosts) | `0.2.0-rc.2`, `0.2.1-rc.2` to `rc.5`, and the 0.2.2 line from `0.2.2-rc.1` | DSH packages `>=0.2.0-rc.2 <0.2.1-0 \|\| >=0.2.1-rc.2 <0.2.2-0 \|\| >=0.2.2-rc.1 <0.2.3-0`; `@deepseek-ai/cordis` `~4.0.4 \|\| ~4.1.0` |
 | `0.1.17` (pin this on 0.1.7-line hosts) | `dsh-v0.1.7-rc.2` | the older `browser_*` tool set |
 
@@ -59,7 +59,7 @@ A local source checkout may carry a different version number than the published 
 
 ## First use
 
-1. **Find the settings card after the restart.** Open Plugins in the left sidebar and then the `@anweat/dsh-browser` details page; the card is below the description (from DSH 0.3.0 the settings window no longer has a plugin entry). The **status summary** at its top describes the environment:
+1. **Find the settings card after the restart.** Click Plugins in the left sidebar, then `@anweat/dsh-browser` under the installed plugins, to open its details page. Scroll past the package description and the start of the README: the settings card follows. The on/off switch and Uninstall are at the top right of the details page. From DSH 0.3.0 the settings window no longer has a plugin entry. The **status summary** at the top of the card (labelled "Status") describes the environment:
    - a red "no usable browser" badge: click "details" for steps you can follow;
    - "Browser: system Chrome / Edge": the normal state, nothing to do;
    - "OpenCLI not installed": a hint, not a warning.

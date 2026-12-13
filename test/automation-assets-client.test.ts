@@ -53,3 +53,44 @@ test('client loads summaries first and fetches source only after explicit select
   assert.deepEqual(new Set(channels), new Set(['/dsh-browser-assets']))
   controller.dispose()
 })
+
+test('a busy call says what it is waiting for (and how many test runs), and the activity clears with busy', async () => {
+  const seen: unknown[] = []
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const rpc = {
+    async call(_channel: string, endpoint: string) {
+      if (endpoint === 'test') await gate
+      return { ok: true, value: ['get', 'test', 'validate', 'save'].includes(endpoint) ? asset : snapshot }
+    },
+  } as unknown as ClientConnectionRpc
+  const controller = new AutomationAssetsController(rpc)
+  await controller.refresh()
+  await controller.select(asset.id)
+  const props = controller.inject()
+  props.setAssetTestUrl('https://example.com/')
+  props.setAssetTestInputs('[{"q":"a"},{"q":"b"}]')
+  const running = props.saveAndTestAutomationAsset()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  const during = controller.snapshot()
+  seen.push(during.activity)
+  assert.equal(during.busy, true)
+  assert.equal(during.activity?.kind, 'test')
+  assert.equal(during.activity?.runs, 2)
+  assert.equal(typeof during.activity?.startedAt, 'number')
+  release()
+  await running
+  assert.equal(controller.snapshot().busy, false)
+  assert.equal(controller.snapshot().activity, undefined)
+
+  // The plain API: one input object is one run; validate has no runs.
+  const viaApi = props.testAutomationAsset(asset.id, 'https://example.com/', { q: 'one' })
+  assert.deepEqual({ kind: controller.snapshot().activity?.kind, runs: controller.snapshot().activity?.runs }, { kind: 'test', runs: 1 })
+  await viaApi
+  const validating = props.validateAutomationAsset(asset.id)
+  assert.equal(controller.snapshot().activity?.kind, 'validate')
+  assert.equal(controller.snapshot().activity?.runs, undefined)
+  await validating
+  assert.equal(controller.snapshot().activity, undefined)
+  controller.dispose()
+})

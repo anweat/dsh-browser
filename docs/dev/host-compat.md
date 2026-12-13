@@ -1,6 +1,6 @@
 # 宿主兼容与 peer 范围
 
-> 适用版本：`@anweat/dsh-browser` 0.3.0 ｜ [返回 README](../../README.md)
+> 适用版本：`@anweat/dsh-browser` 0.3.1 ｜ [返回 README](../../README.md)
 
 面向维护者：peer 范围怎么写、上界的取舍、设置读取与 `inject` 的取舍。每个版本的兼容声明见 [CHANGELOG](../../CHANGELOG.md)。
 
@@ -8,6 +8,7 @@
 下界自带同号预发布 `-rc.1`，npm 默认解析才接得住 0.3.0 的 rc；上界 `<0.3.1-0` 放行 0.3.0 正式版，挡住 0.3.1 的预发布。0.3.0-alpha.1 没有验证，被挡在下界之外。
 不再和 0.2.x 共用一份包：0.3.0 宿主换了 cordis 4.2 与 schemastery 3.20，客户端改为 React 19，宿主要求的 Node 也提高了，同时声明两代宿主的 cordis 和 React 版本得不到任何好处，0.2.x 宿主继续用 `0.2.3`。
 `devDependencies` 锁定 `0.3.0-rc.1`（cordis 4.2.0；类型与单测按这一版）。`pnpm run test:peers` 断言 `0.3.0-rc.1` 两种解析模式都通过，`0.2.x` 各线、`0.3.0-alpha.1`、`0.3.1-rc.1`、`0.4.0-rc.1` 必须被拒绝。
+`0.3.1` 起另声明 `engines.dsh`，写成和受管 peer **同一个范围** `>=0.3.0-rc.1 <0.3.1-0`。DSH 0.3.0 的宿主（app-boot 的 `plugin-compatibility.ts`）只要看到 `engines.dsh` 就只看它，不再逐个查 peer，判断方式同样是 `includePrerelease` 的 `satisfies`；插件市场的索引也读这个字段。0.2.x 宿主不认 `engines.dsh`，仍逐个查 peer，所以 **peer 不能删**：npm / pnpm 解析依赖也要用它。以后加一条宿主线时用分段写法（例如 `>=0.3.0-rc.1 <0.3.1-0 || >=0.3.1-rc.1 <0.3.2-0`），`engines.dsh` 和每个受管 peer 一起改。`test:peers` 断言 `engines.dsh` 存在、与每个受管 peer 逐字相同，并对受支持和被拒绝的基线给出与 peer 相同的结论。在 0.3.0-rc.1 宿主上实测过：把 `engines.dsh` 改成不含 rc.1、peer 不变的包，安装被拒绝，报错写的是 `requirements {"engines.dsh": ...}`，说明宿主确实按这个字段判断。
 迁移时逐项对照的升级指南与结论见 [dsh-0.3.0-migration.md](../dsh-0.3.0-migration.md)，实测记录见 [validation/2026-12-13-dsh-0.3.0-rc.1.md](../validation/2026-12-13-dsh-0.3.0-rc.1.md)。
 
 下面是 0.2.x 时期的说明，留作背景。

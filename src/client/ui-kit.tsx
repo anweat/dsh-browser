@@ -9,7 +9,7 @@
  * @module dsh-browser/client/ui-kit
  */
 
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { Button, Modal, Switch, Tag, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import { styles as css } from './styles.ts'
 
@@ -184,6 +184,26 @@ export function Dialog(props: { open: boolean; title: string; closeLabel: string
     className={`dsb-modal ${props.wide ? 'dsb-modal-wide' : ''}`} contentClassName="dsb-modal-content">
     <div className={css.dialogBody}>{props.children}</div>
   </Modal>
+}
+
+/**
+ * An indeterminate progress bar for a call the card is waiting on, with a line that says what runs and for how long.
+ * The Host ships no progress primitive, so this is a native element on the `--dsw-alias-*` tokens. The plugin's calls
+ * report no partial progress, so the bar sweeps instead of filling (a fixed segment under `prefers-reduced-motion`).
+ * It stays hidden for the first `delayMs`, so a call that answers at once does not flash a bar.
+ */
+export function Progress(props: { label: string; startedAt: number; elapsed: (seconds: number) => string; delayMs?: number; data?: string }) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 250)
+    return () => clearInterval(timer)
+  }, [props.startedAt])
+  const ms = Math.max(0, now - props.startedAt)
+  if (ms < (props.delayMs ?? 400)) return null
+  return <div className={css.progress} data-dsb-progress={props.data ?? ''}>
+    <div className={css.progressHead}><span>{props.label}</span><span className={css.muted} aria-hidden="true">{props.elapsed(Math.floor(ms / 1000))}</span></div>
+    <div className={css.progressTrack} role="progressbar" aria-label={props.label} aria-valuetext={props.label}><span /></div>
+  </div>
 }
 
 /** Primary and secondary buttons at the card's size. */
