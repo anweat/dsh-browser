@@ -57,6 +57,8 @@ pnpm pack && dsh plugin --profile web add ./anweat-dsh-browser-0.2.3.tgz
 
 A local source checkout may carry a different version number than the published one; align the versions in the profile's `pnpm-workspace.yaml` and install again. With pnpm 11, `dsh plugin add` should succeed with exit code 0; editing the profile's `package.json` by hand is only a troubleshooting step.
 
+**Without DSH** (from 0.3.1): `@anweat/dsh-browser/standalone` needs neither Cordis nor the dsh tool registry. It gives the `browser` service and the `browser_index` / `browser_call` tools as plain definitions with standard JSON Schema inputs, for a host such as an MCP server to register; all data goes under a directory the caller gives, never `$DSH_HOME`. See the [`browser` service guide](https://github.com/anweat/dsh-browser/blob/master/docs/guide/service-and-sessions.md#不经-dsh-使用standalone-入口) (in Chinese).
+
 ## First use
 
 1. **Find the settings card after the restart.** Click Plugins in the left sidebar, then `@anweat/dsh-browser` under the installed plugins, to open its details page. Scroll past the package description and the start of the README: the settings card follows. The on/off switch and Uninstall are at the top right of the details page. From DSH 0.3.0 the settings window no longer has a plugin entry. The **status summary** at the top of the card (labelled "Status") describes the environment:
