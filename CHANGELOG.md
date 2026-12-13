@@ -17,6 +17,25 @@ DSH Desktop 上的升级方式见 [README 的 Desktop 安装](README.md#安装)�
 
 ## 未发布
 
+## 0.3.0
+
+**摘要**：0.3.0 把插件迁到 DSH 0.3.0 线（cordis 4.2、React 19、Node ^24.22.3）。插件的工具、设置卡片和 `browser` 服务在 0.3.0-rc.1 上不用改源码就能用，所以这一版的改动是依赖、peer 范围、engines、文档和一条 e2e 测试。**谁应该升级**：所有在 DSH 0.3.0 线（`0.3.0-rc.1` 起）上的用户，包括 Desktop，因为 0.2.3 的 peer 范围不含 0.3.0，安装会被拒绝。**0.2.x 宿主上请继续用 0.2.3**，0.3.0 的 peer 范围不再包含 0.2.x。**已知限制**：0.3.0 正式版与后续 rc 靠 rc.1 的验证放行，没有在真实宿主上跑过；没有在 Electron Desktop 上实测，也没有和模型会话一起测过。
+
+**兼容**：实测 `dsh-v0.3.0-rc.1`（npm `@deepseek-ai/dsh@0.3.0-rc.1`，dist-tag `next`，cordis 4.2.0、schemastery 3.20.0，2026-12-13 验证）。受管 DSH peer 改为单段 `>=0.3.0-rc.1 <0.3.1-0`，Cordis `~4.2.0`，schemastery `>=3.20.0 <4`；`devDependencies` 升到 `0.3.0-rc.1` / cordis 4.2.0 / schemastery 3.20.0，React 与 `@types/react*` 升到 19.3（客户端在宿主模块表里拿到的是 React 19，插件不自带 React）。`engines.node` 跟随宿主改为 `^24.22.3 || >=26.13.1`。**上界是 `<0.3.1-0`，所以 0.3.0 正式版也被放行，它靠 rc.1 的验证放行。**
+
+**为什么源码不用改**（逐项对过 0.3.0 的升级指南，细节见 [docs/dsh-0.3.0-migration.md](docs/dsh-0.3.0-migration.md)）：
+
+- 工具执行器改成根注册表（`tool-registry-roots`）：插件只用 `ctx.tools.register(defineTool(...))` 和 `tools/pre-execute`，两者都在；没有用被移除的 `register(tool, { when })`、`resolve()`、`schemas()`、`ctx.tools.get()`。
+- React 19：插件没有用被移除的 API，用 `@types/react` 19.3 编译通过。
+- `ui-slots` / `ui-primitives` 改为 `immediately` 动态插件包：包根 import 在浏览器和 TypeScript 里都保留兼容，卡片在 0.3.0 上渲染、保存正常。
+- `ctx.emit()` 改为聚合抛错、监听器注销快照：插件不调用 `ctx.emit()`，只监听一个 waterfall 事件。
+
+**测试**：`observe.test.ts` 的 region 用例原来要求页面顶部 60px 里有控件，这只在前一个用例点击后页面停在滚动位置时才成立，在没改过的 0.2.3 上同样失败。现在先重新打开 fixture 页面（滚动回顶部），再用 200px 的区域断言“只列出一部分控件”。
+
+**验证**：在隔离的 `DSH_HOME` 里装 0.3.0-rc.1 宿主，用 `pnpm pack` 的 tgz 走 `dsh plugin add file:` 安装闸门；headless 下 `browser_index`、`runtime.status`、`target.open`（本地页面）、`observe.read`、`observe.screenshot`、`target.list`、`target.close` 都是 `ok`，`act.click` 在没有 agent 时按预期要求审批；`browser` 服务可用；Web 设置卡片渲染、保存一项、`cordis.patch.yml` 落盘，`/dsh-browser-assets` 匿名 401、页面内 200，控制台 0 错误。`pnpm run verify`（464 项单测）与 `pnpm run test:e2e`（96 项）在 Node 24.24.0 上通过。记录见 [docs/validation/2026-12-13-dsh-0.3.0-rc.1.md](docs/validation/2026-12-13-dsh-0.3.0-rc.1.md)。
+
+**升级**：0.3.0 宿主上 `dsh plugin --profile <name> add @anweat/dsh-browser@0.3.0`，然后完整重启 profile。配置键、审批规则、工具名与 `browser` 服务接口与 0.2.3 相同，不需要改配置。依赖本插件的 dsh-web-search-pro 要把对 `@anweat/dsh-browser` 的 peer 放宽到包含 0.3.0（`^0.2.0` 在 0.x 语义下不含 0.3.0）。
+
 ## 0.2.3（2026-11-09）
 
 **摘要**：0.2.3 让插件能在 DSH 0.2.2-rc.1（cordis 4.1）上完整使用，并补上 0.2.1-rc.5 的支持：peer 范围加了 0.2.2 线，设置卡片的 RPC 通道在 cordis 4.1 宿主上能正常挂载（此前卡片能渲染，但所有数据请求返回 405）。另有此前未发布的文档整理。**谁应该升级**：所有在 DSH 0.2.2-rc.1 上的用户，包括 Desktop（已发布的 `0.2.2` 的 peer 范围不含 0.2.2-rc.1，会被拒绝安装）；0.2.0 / 0.2.1 线宿主上功能不变，可按需升级。感谢 [#48](https://github.com/anweat/dsh-browser/pull/48)（@snailium）和 [#49](https://github.com/anweat/dsh-browser/issues/49)（@shuaigekda）。**已知限制**：0.2.2 正式版靠 rc.1 的验证放行，没有在真实宿主上跑过；没有在 Electron Desktop 上实测，也没有和模型会话一起测过。

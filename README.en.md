@@ -21,10 +21,11 @@ Security boundaries and the September 2026 review are in [AUDIT.md](https://gith
 
 | Plugin | DSH | Peer ranges |
 |---|---|---|
-| `0.2.3` (current) | `0.2.0-rc.2`, `0.2.1-rc.2` to `rc.5`, and the 0.2.2 line from `0.2.2-rc.1` (tested on 0.2.0-rc.2, 0.2.1-rc.3, 0.2.1-rc.4, 0.2.1-rc.5, 0.2.2-rc.1; the 0.2.2 and 0.2.3 final releases are admitted on the strength of rc.1 and has not been run) | DSH packages `>=0.2.0-rc.2 <0.2.1-0 \|\| >=0.2.1-rc.2 <0.2.2-0 \|\| >=0.2.2-rc.1 <0.2.3-0`; `@deepseek-ai/cordis` `~4.0.4 \|\| ~4.1.0` |
+| `0.3.0` (current) | the 0.3.0 line from `0.3.0-rc.1` (tested on 0.3.0-rc.1; later rcs and the 0.3.0 final release are admitted on the strength of rc.1 and have not been run); Node.js `^24.22.3 \|\| >=26.13.1` | DSH packages `>=0.3.0-rc.1 <0.3.1-0`; `@deepseek-ai/cordis` `~4.2.0`; `@deepseek-ai/schemastery` `>=3.20.0 <4` |
+| `0.2.3` (pin this on 0.2.x-line hosts) | `0.2.0-rc.2`, `0.2.1-rc.2` to `rc.5`, and the 0.2.2 line from `0.2.2-rc.1` | DSH packages `>=0.2.0-rc.2 <0.2.1-0 \|\| >=0.2.1-rc.2 <0.2.2-0 \|\| >=0.2.2-rc.1 <0.2.3-0`; `@deepseek-ai/cordis` `~4.0.4 \|\| ~4.1.0` |
 | `0.1.17` (pin this on 0.1.7-line hosts) | `dsh-v0.1.7-rc.2` | the older `browser_*` tool set |
 
-Host versions outside these ranges are not verified. Older versions and upgrade notes are in the [CHANGELOG](https://github.com/anweat/dsh-browser/blob/master/CHANGELOG.md) (Chinese). Why the peer range has two segments is explained in [docs/dev/host-compat.md](https://github.com/anweat/dsh-browser/blob/master/docs/dev/host-compat.md) (Chinese).
+Host versions outside these ranges are not verified. Older versions and upgrade notes are in the [CHANGELOG](https://github.com/anweat/dsh-browser/blob/master/CHANGELOG.md) (Chinese). How the peer ranges are written is explained in [docs/dev/host-compat.md](https://github.com/anweat/dsh-browser/blob/master/docs/dev/host-compat.md) (Chinese).
 
 ## Installation
 
@@ -58,7 +59,7 @@ A local source checkout may carry a different version number than the published 
 
 ## First use
 
-1. **Find the settings card after the restart.** In the settings page, open Plugins; the card of `@anweat/dsh-browser` is titled "Browser automation" (the Chinese UI says 浏览器自动化). The **status summary** at its top describes the environment:
+1. **Find the settings card after the restart.** Open Plugins in the left sidebar and then the `@anweat/dsh-browser` details page; the card is below the description (from DSH 0.3.0 the settings window no longer has a plugin entry). The **status summary** at its top describes the environment:
    - a red "no usable browser" badge: click "details" for steps you can follow;
    - "Browser: system Chrome / Edge": the normal state, nothing to do;
    - "OpenCLI not installed": a hint, not a warning.
