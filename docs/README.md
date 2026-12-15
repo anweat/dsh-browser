@@ -2,7 +2,7 @@
 
 [返回 README](../README.md) ｜ [English README](../README.en.md) ｜ [CHANGELOG](../CHANGELOG.md)
 
-`@anweat/dsh-browser` 0.3.1 的文档。README 是入口（安装、第一次使用、快速示例）；这里按主题列出其余文档。`docs/` 不随 npm 包发布。
+`@anweat/dsh-browser` 0.3.2 的文档。README 是入口（安装、第一次使用、快速示例）；这里按主题列出其余文档。`docs/` 不随 npm 包发布。
 
 ## 用户指南（docs/guide/，中文）
 
