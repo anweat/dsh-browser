@@ -16,6 +16,10 @@ export declare function hintFor(code: ErrorCode): string | undefined;
 export declare class RecipeAssertionError extends Error {
     constructor(message: string);
 }
+/** Thrown when an automatically approved script finds the page on another origin than the approved one. Nothing ran. */
+export declare class OriginChangedError extends Error {
+    constructor(expected: string);
+}
 /** Thrown for a malformed recipe (bad step fields, out-of-range limits, unknown enum values). */
 export declare class RecipeValidationError extends Error {
     constructor(message: string);

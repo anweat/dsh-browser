@@ -100,7 +100,7 @@ DSH 会话示例：
 | `act.upload` | 把现有本地文件设置到 `input[type=file]`；绝对路径、数量和总大小受限 |
 | `inspect.console` | 读取本次显式捕获的脱敏 console 记录 |
 | `inspect.requests` | 读取本次显式捕获的失败及 HTTP 4xx/5xx 请求；无 body/header |
-| `inspect.policy` | 读生效的 authProfile 与限流项、覆盖层改了什么、最近的审计；`revision` 供写动作作乐观锁 |
+| `inspect.policy` | 读生效的 authProfile 与限流项、覆盖层改了什么、最近的审计，以及启用了的 `script.evaluate` 自动放行；`revision` 供写动作作乐观锁 |
 | `runtime.set_auth_profile` | 新建或修改 authProfile 的 `allowedDomains` / `persistState` / `storageStatePath`；收紧不询问，放宽按模式处理 |
 | `runtime.remove_auth_profile` | 删除 authProfile（总是允许，用到它的 session 立即关闭） |
 | `runtime.set_usage_policy` | 修改 `usagePolicy` 限流项；更严不询问，更松按模式处理 |

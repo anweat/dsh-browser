@@ -13,7 +13,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type {} from '@deepseek-ai/dsh-tools'
 import { Config, resolveConfig, type ResolvedConfig } from './config.ts'
-import { BrowserService } from './browser-service.ts'
+import { BrowserService, sessionKeyFor } from './browser-service.ts'
 import { registerTools } from './tools.ts'
 import { browserCallDecision, browserPolicyDecision } from './approval-policy.ts'
 import { resolveBrowserCall } from './actions/surface.ts'
@@ -22,6 +22,8 @@ import { registerSkillWhenAvailable } from './skill.ts'
 import { installErrorHints } from './actions/errors.ts'
 import { describePrompts } from './prompts.ts'
 import { AutomationAssetStore } from './automation-assets.ts'
+import { AutoApproval } from './auto-approval.ts'
+import type { ReviewLlm } from './auto-review.ts'
 import { registerAutomationAssetRpc } from './automation-assets-rpc.ts'
 
 export const name = 'dsh-browser'
@@ -73,6 +75,28 @@ export function apply(ctx: Context, config: Config): void {
   const service = new BrowserService(resolved)
   const assets = new AutomationAssetStore(resolved.automationAssets)
 
+  // Opt-in automatic approval of script.evaluate. Both Host services are optional, like `skills`: never a declared
+  // `inject`. Without `approval` nothing is approved automatically, without `llm` nothing is reviewed.
+  let llm: ReviewLlm | undefined
+  let approval: { overrideOf(session: unknown): unknown; config?: { policy?: unknown } } | undefined
+  const optional = ctx as unknown as { inject(names: string[], callback: (scope: any) => void): unknown }
+  const autoApproval = new AutoApproval({
+    grants: resolved.evaluateGrants,
+    autoReview: resolved.autoReview,
+    logFile: path.join(resolved.dataDir, 'auto-approval.jsonl'),
+    pageUrl: session => service.pageStamp(sessionKeyFor({ id: session }))?.url,
+    usesSavedLogin: session => !!resolved.storageStatePath || !!service.sessionState({ id: session })?.profile,
+    llm: () => llm,
+    approvalPolicy: agent => approval && (approval.overrideOf((agent as { session?: unknown }).session) ?? approval.config?.policy ?? 'ask'),
+  })
+  if (resolved.evaluateGrants.length || resolved.autoReview.enabled) {
+    optional.inject(['approval'], scope => scope.effect(() => { approval = scope.approval; return () => { approval = undefined } }))
+  }
+  if (resolved.autoReview.enabled) {
+    optional.inject(['llm'], scope => scope.effect(() => { llm = scope.llm; return () => { llm = undefined } }))
+  }
+  ctx.effect(() => () => autoApproval.dispose())
+
   // Apply the configured exposure/approval mode before every browser call.
   // Approval is decided per ACTION: browser_call (and each flat tool) is
   // resolved to its action and arguments first, so the user is asked about
@@ -96,7 +120,8 @@ export function apply(ctx: Context, config: Config): void {
       const target = replaysAsset && typeof callArgs.id === 'string' ? assets.get(callArgs.id) : undefined
       const policyChange = policyChangeFor(call.action, call.args)
       const preview = policyChange ? service.previewPolicyChange(policyChange) : undefined
-      return browserCallDecision(call.action, call.args, resolved.automationMode, target?.kind, call.action === 'automation.develop' ? target?.recipe : undefined, target ? { id: target.id, name: target.name, revision: target.revision } : undefined, preview)
+      const decision = browserCallDecision(call.action, call.args, resolved.automationMode, target?.kind, call.action === 'automation.develop' ? target?.recipe : undefined, target ? { id: target.id, name: target.name, revision: target.revision } : undefined, preview)
+      return decision.kind === 'ask' ? autoApproval.resolve(exec, call.action, call.args, decision) : decision
     }
     return browserPolicyDecision(exec.name, exec.arguments, resolved.automationMode)
   })
@@ -116,7 +141,7 @@ export function apply(ctx: Context, config: Config): void {
   // `prompts.errorHints` replace the by-code hints wherever an error is built; read per call.
   ctx.effect(() => installErrorHints(() => resolved.prompts.current().errorHints))
 
-  registerTools(ctx, resolved, service, assets, { skillAvailable: skill.isAvailable, refreshSkill: skill.refresh })
+  registerTools(ctx, resolved, service, assets, { skillAvailable: skill.isAvailable, refreshSkill: skill.refresh, autoApproval })
   registerAutomationAssetRpc(ctx, assets, service, () => describePrompts({ prompts: resolved.prompts, mode: resolved.automationMode, options: resolved.automationAssets, enabled: resolved.enabled }))
 
   if (resolved.verbose) {

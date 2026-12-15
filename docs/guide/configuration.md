@@ -17,6 +17,12 @@
         enabled: true            # 是否启用浏览器服务；false 时 agent 没有浏览器工具。默认 true
         automationMode: standard # 自动化模式：read-only 只读 | standard 写操作逐次询问（默认）| autonomous 页面交互直接执行 | unrestricted 全部免审批（风险最高：agent 还能自行放宽登录域名与限流）
         toolSurface: indexed     # 工具面：indexed（默认）= 只常驻 browser_index + browser_call，约 325 token | flat = 每个动作一个工具，常驻上下文大得多。改后需重启
+        # evaluateGrants:        # 预先放行 script.evaluate：指定会话在指定网站不再询问。只能在配置文件里改。默认空。风险：等于允许脚本以登录身份在该网站操作，见 automation-modes.md
+        #   - { session: '<DSH 会话 id>', origin: 'https://example.com' } # 会话 id 与 origin（协议 + 主机 + 端口）都要完全一致
+        # autoReview:            # script.evaluate 询问之前先让模型审查，明确通过才放行。只能在配置文件里改。风险：额外消耗模型额度，判断可能出错
+        #   enabled: true        # 默认 false
+        #   timeoutMs: 30000     # 一次审查最多等多久 1000–120000 毫秒，超时就询问。默认 30000
+        #   reuseMs: 600000      # 通过的结论复用多久 0–3600000 毫秒，0 = 每次都审。默认 600000
         opencliEnabled: true     # OpenCLI（站点 adapter 与 Chrome Browser Bridge）总开关。默认 true；OpenCLI 需要另外安装（npm i -g @jackwener/opencli），没装时只是 opencli.* 不可用
 
         # ── 浏览器 ──────────────────────────────────────────────────────────
@@ -106,7 +112,7 @@
 
 ## 保存后何时生效
 
-所有可编辑字段都是 `.volatile()`：在设置卡片里保存后，新值会写入运行中的配置引用，但浏览器进程、工具暴露（`automationMode`、`toolSurface`、`modelDevelopmentEnabled`）与审批规则在启动时一次读取，所以**保存后仍需重启 profile 才生效**；`executablePath`、context 创建期选项（视口、`userAgent`、`locale`、`timezoneId`、代理）和下载目录同样在插件挂载时解析。仅刷新网页不会重新加载插件。
+所有可在设置卡片里编辑的字段都是 `.volatile()`（`rulePacks`、`evaluateGrants`、`autoReview` 不是，只能改配置文件）：在设置卡片里保存后，新值会写入运行中的配置引用，但浏览器进程、工具暴露（`automationMode`、`toolSurface`、`modelDevelopmentEnabled`）与审批规则在启动时一次读取，所以**保存后仍需重启 profile 才生效**；`executablePath`、context 创建期选项（视口、`userAgent`、`locale`、`timezoneId`、代理）和下载目录同样在插件挂载时解析。仅刷新网页不会重新加载插件。
 
 例外：提示文本覆盖里的目录、错误提示、skill 按调用实时读取，保存后下一次调用即生效（两个常驻工具的描述除外，见 [自定义提示文本](prompts.md)）；资产的增删改通过 loopback-only 的 Host RPC 即时落盘。
 

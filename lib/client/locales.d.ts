@@ -436,6 +436,10 @@ export declare const zh: {
     readonly promptsLoading: "读取中…";
     readonly rulePacks: "RulePacks JSON";
     readonly rulePacksHint: "域名匹配、哈希固定 init script 和有界步骤。";
+    readonly evaluateGrants: "页面脚本预先放行";
+    readonly evaluateGrantsHint: "指定的 DSH 会话在指定的网站上运行 script.evaluate 时不再询问。等于允许脚本以登录身份在该网站操作。默认空。";
+    readonly autoReview: "模型自动审查";
+    readonly autoReviewHint: "询问之前先让模型判断目标网站与任务是否相关、是否必要，明确通过才放行。会额外消耗模型额度，判断可能出错。默认关闭。";
     readonly context: "浏览器上下文";
     readonly contextHint: "每个 session 的浏览器上下文创建时的窗口、语言与出口设置；保存后需重启 profile。target.open 也可按次覆盖（代理与 UA 需审批）。";
     readonly policyRevision: "版本";

@@ -61,6 +61,14 @@ export class RecipeAssertionError extends Error {
   }
 }
 
+/** Thrown when an automatically approved script finds the page on another origin than the approved one. Nothing ran. */
+export class OriginChangedError extends Error {
+  constructor(expected: string) {
+    super(`script.evaluate did not run: its automatic approval covers ${expected} only, and the page is not there any more`)
+    this.name = 'OriginChangedError'
+  }
+}
+
 /** Thrown for a malformed recipe (bad step fields, out-of-range limits, unknown enum values). */
 export class RecipeValidationError extends Error {
   constructor(message: string) {
@@ -150,6 +158,7 @@ export function mapError(error: unknown, action: string, opts: { signal?: AbortS
 
   if (error instanceof LocatorAmbiguousError) return { ...result('LOCATOR_AMBIGUOUS'), candidates: error.ambiguity }
   if (error instanceof TargetStaleError) return { ...result('TARGET_STALE'), current: error.current }
+  if (error instanceof OriginChangedError) return result('TARGET_STALE', 'Nothing ran. Call observe.read to see where the page is now, then call again: the new origin is judged on its own.')
   if (error instanceof RecipeValidationError) return result('INVALID_RECIPE')
   if (error instanceof RecipeAssertionError) return result('VALIDATION_FAILED')
   if (abortedByDeadline(opts.signal)) return result('DEADLINE')

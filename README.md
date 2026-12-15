@@ -97,7 +97,7 @@ read_image({"file_path":"<上一步返回的 path>"})
 ```
 
 - 访问本机地址的 `target.open` 不需要额外权限，也不需要登录 profile。
-- **审批**：`standard`（默认）下 `act.*` 要走 DSH 审批；会话的审批策略为 `never` 时，所有需要询问的动作都会被自动拒绝，这时把 `automationMode` 设为 `autonomous`，页面交互就直接执行。`script.evaluate`、`act.upload` 在 `autonomous` 下仍会询问，只有 `unrestricted` 才跳过。
+- **审批**：`standard`（默认）下 `act.*` 要走 DSH 审批；会话的审批策略为 `never` 时，所有需要询问的动作都会被自动拒绝，这时把 `automationMode` 设为 `autonomous`，页面交互就直接执行。`script.evaluate`、`act.upload` 在 `autonomous` 下仍会询问，只有 `unrestricted` 才跳过。`script.evaluate` 另有两种默认关闭的限定放行：按会话和网站严格匹配，或由模型先审查，见[自动化自由度与审批](docs/guide/automation-modes.md#让-scriptevaluate-少问几次默认关闭)。
 - **登录态**：要在本机地址上带登录态，配 `authProfiles`（`allowedDomains: [127.0.0.1]`，状态文件必须存在）。如果希望由 agent 经 `runtime.set_auth_profile` 自己写这类 loopback / 内网域名，需要 `allowPrivateHosts: true`（默认关）；在会话审批策略为 `never` 时放宽动作会被拒绝，请直接在配置里写。
 - **截图**：`observe.screenshot` 把文件存进 `snapshotDir`（默认 `$DSH_HOME/data/browser/snapshots`），结果里的 `path` 交给宿主的 `read_image` 工具（参数 `file_path`）读成图片；`read_image` 由宿主提供，不是本插件的工具。`target.open` 的结果里也带全页截图路径。
 - 需要固定视口（例如手机尺寸）：`target.open` 的 `viewport` 参数，或配置 `viewportMode`，见 [下载与上下文选项](https://github.com/anweat/dsh-browser/blob/master/docs/guide/downloads-and-context.md)。
