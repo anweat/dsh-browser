@@ -22,6 +22,7 @@ import { type CliResult, type OpencliSource } from './deps.ts';
 import { type BrowserPlan, type SystemBrowser } from './system-browser.ts';
 import type { ResolvedConfig } from './config.ts';
 import { type ResolvedAuthProfile } from './auth-profiles.ts';
+import { type WriteBackOutcome } from './auth-state.ts';
 import { type ResolvedRulePack } from './rule-packs.ts';
 import { type AnyRecipeStep, type RecipeRunResult, type RecipeStepResult } from './automation.ts';
 import type { OutputSpec, Postcondition } from './automation-v2.ts';
@@ -231,10 +232,19 @@ export interface BrowserStatus {
     }[];
     usagePolicy: ResolvedConfig['usagePolicy'];
     usageGovernor: ReturnType<UsageGovernor['snapshot']>;
+    /**
+     * `writeBack` is the last save of a `persistState` profile in this process: `kept` means the closing context had lost
+     * every cookie, so the file was left alone. It never holds cookie names, values or paths.
+     */
     authProfiles: {
         id: string;
         allowedDomains: string[];
         persistState: boolean;
+        writeBack?: {
+            outcome: WriteBackOutcome | 'failed';
+            at: string;
+            reason?: string;
+        };
     }[];
     rulePacks: string[];
     builtinScripts: string[];
@@ -347,6 +357,12 @@ export declare class BrowserService {
     /** The managed policy overlay merged over the configured authProfiles and usagePolicy (see policy-overlay.ts). */
     private readonly policyStore;
     private opencliCatalogCache?;
+    /** What a `persistState` context loaded, to tell at close what it changed (see auth-state.ts). */
+    private readonly baselines;
+    /** Interactive contexts being closed whose login state is not saved yet, with the state file they write. */
+    private readonly closing;
+    /** Last save per auth profile id, for `runtime.status`. */
+    private readonly lastWriteBack;
     /** Per-session exploration journals (see src/journal.ts). Released with the session, never written to disk. */
     private readonly journals;
     /** How many sessions may hold a context+page at once before LRU eviction. */
@@ -437,10 +453,11 @@ export declare class BrowserService {
      * limit, so a read could evict the very page it was trying to describe.
      */
     private peek;
-    /** Close the least-recently-used sessions that exceed the limit. */
+    /**
+     * Close the least-recently-used sessions that exceed the limit, saving a `persistState` login like `target.close` does.
+     * Runs beside the open that caused it; a save that fails is reported by `runtime.status`, not to that other session.
+     */
     private evictSessions;
-    /** Close one session's page+context without persisting its auth state. */
-    private disposeState;
     /** Drop all per-session state after a browser-level failure. */
     private clearActiveState;
     private handleBrowserDisconnected;
@@ -464,8 +481,21 @@ export declare class BrowserService {
      * launch option is set. (Chromium bypasses the proxy for loopback hosts regardless; that is the browser's rule.)
      */
     private contextCreationOptions;
+    /**
+     * A context with the login state and rule pack the options resolve to. Without a `url` (a page opened blank) there is
+     * no host to check the profile against: its state is loaded all the same, still cut to its domains, and the first
+     * navigation through the service checks the host.
+     */
     private transientContext;
+    /**
+     * Save the login state of a `persistState` context (only what it changed, merged into the file: see auth-state.ts) and
+     * close it. A failed save is thrown, so it is never reported as success, and leaves the previous file as it was.
+     */
     private persistAndClose;
+    /** Remember a close whose login state is being saved, until it has settled. */
+    private trackClosing;
+    /** Wait (bounded) for closing contexts to save their login state: those of one state file, or all of them. Never rejects. */
+    private closingSettled;
     render(url: string, rules: readonly RenderRule[], opts?: {
         signal?: AbortSignal;
         maxChars?: number;
@@ -542,6 +572,10 @@ export declare class BrowserService {
      * options of `target.open`: an option the call leaves out keeps what the live context has (a context is only
      * rebuilt for a value that is different, never because a later call said nothing), and a new context starts from
      * the configured defaults. `rebuilt` names what differed when a live page was closed to make room for the new context.
+     *
+     * `authProfile` and `rulePack` follow the same rule, within their domains: left out, a live context keeps its own. When
+     * the one in use does not cover `targetUrl` it is left behind (`dropped` says so): the page opens in a new context
+     * that resolves like a first open, so a login state never reaches a host outside its `allowedDomains`.
      */
     private ensurePage;
     /**

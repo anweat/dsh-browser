@@ -17,6 +17,19 @@ DSH Desktop 上的升级方式见 [README 的 Desktop 安装](README.md#安装)�
 
 ## 未发布
 
+**登录态不再丢失**（issue #61 的第 1–5、7–9 条）。配置键不变；`runtime.status` 的 `authProfiles[]` 多了可选的 `writeBack`。
+
+- **合并回写**：`persistState` 的 profile 关闭时只把本 context 的变化合并进文件，不再用全量状态覆盖。两个会话共用一个 profile 时两边新增的 cookie 都保留；一方删掉或换掉的 cookie 不会被另一方的旧值写回来；文件里的过期 cookie、其他域名的条目和 IndexedDB 保留。
+- **逐出也保存**：超过 `maxSessions` 被关闭的会话先保存登录态。不拖慢新会话；写失败不影响它，结果在 `runtime.status` 里。马上重开同一个 profile 会等上一份写完（最多 5 秒）。
+- **空态保护与备份**：context 的 cookie 全没了而文件里还有可用的，就保留文件。覆盖前把上一版存成 `<状态文件>.bak`（`0600`）。**因此在页面上退出登录不再清掉保存的登录态，要清除请删除状态文件和 `.bak`。**
+- **不带 URL 新建的页面**（如会话第一个动作是 `observe.read`）也使用 `defaultAuthProfile`，随后 `target.open` 不再重建 context。
+- **`target.open` 省略 `authProfile` / `rulePack` 就沿用当前的**，与指南一致，不再重建 context。目标域名不在它的范围内时不带过去，在新 context 里打开，`contextRebuilt.note` 写明原因。带 `url` 的 `automation.run_recipe` 等在会话页面上运行的动作同样沿用。指名了不允许该域名的 profile 时，拒绝之前不再关掉当前页面。
+- **`service.close()`** 遇到一份写失败时，仍保存其余会话并关闭浏览器，最后再抛出错误。
+- **错误信息**：登录态文件缺失、损坏或写不进去的报错不再带文件路径和内容。
+- **文档**：[登录态复用](docs/guide/login-and-opencli.md)补上回写规则、存了哪些存储、过期 cookie、父域 cookie 的代价、明文凭据、`defaultAuthProfile` 的作用范围；[配置参考](docs/guide/configuration.md#保存后何时生效)写明运行中改 `cordis.patch.yml` 的后果。
+
+**测试**：新增 `test/auth-state.test.ts`（合并规则）和 `test/login-state.test.ts`（真实无头浏览器 + 本机夹具 + 人造 cookie）。
+
 ## 0.3.1
 
 **摘要**：0.3.1 跟进 DSH 0.3.0 的几项新特性：声明 `engines.dsh`，文档按 0.3.0 的插件页写清设置卡片在哪，自动化资产的真实回放等耗时调用在卡片里显示进度条；另外新增不需要 DSH 宿主的 `@anweat/dsh-browser/standalone` 入口，给 MCP 服务器用。支持的宿主与 0.3.0 相同，配置键、工具和 `browser` 服务都没有变。**谁应该升级**：0.3.0 线宿主上的所有用户；不升级也没有功能损失，只是看不到进度条。**已知限制**：同 0.3.0，只在 0.3.0-rc.1 上实测，没有在 Electron Desktop 上测。

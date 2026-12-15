@@ -1,7 +1,7 @@
 export interface AuthProfileConfig {
   storageStatePath: string
   allowedDomains: string[]
-  /** Persist cookies/localStorage back after a transient context closes. Defaults to false. */
+  /** Merge changed cookies/localStorage back into the file when a context closes (see auth-state.ts). Defaults to false. */
   persistState?: boolean
 }
 
@@ -26,17 +26,20 @@ export class AuthProfileStore {
 
   get(id: string): AuthProfileConfig | undefined { return this.profiles[id] }
 
-  resolve(id: string, targetUrl: string): ResolvedAuthProfile {
+  /** The profile for a URL of its domains; without a URL (a page opened blank) only the profile itself is checked. Errors do not name the state file's path. */
+  resolve(id: string, targetUrl?: string): ResolvedAuthProfile {
     const profile = this.profiles[id]
     if (!profile) throw new Error('unknown auth profile: ' + id)
-    const url = new URL(targetUrl)
-    if (!hostAllowed(url.hostname, profile.allowedDomains ?? [])) throw new Error('auth profile ' + id + ' is not allowed for ' + url.hostname)
+    if (targetUrl !== undefined) {
+      const { hostname } = new URL(targetUrl)
+      if (!hostAllowed(hostname, profile.allowedDomains ?? [])) throw new Error('auth profile ' + id + ' is not allowed for ' + hostname)
+    }
     if (!profile.storageStatePath?.trim()) throw new Error('auth profile ' + id + ' has no storageStatePath')
     const persistState = profile.persistState ?? false
     if (!fs.existsSync(profile.storageStatePath)) {
-      if (!persistState) throw new Error('auth profile ' + id + ' storageState file does not exist: ' + profile.storageStatePath)
+      if (!persistState) throw new Error('auth profile ' + id + ' storageState file does not exist')
     } else if (!fs.statSync(profile.storageStatePath).isFile()) {
-      throw new Error('auth profile ' + id + ' storageState path is not a file: ' + profile.storageStatePath)
+      throw new Error('auth profile ' + id + ' storageState path is not a file')
     }
     return { id, ...profile, persistState }
   }

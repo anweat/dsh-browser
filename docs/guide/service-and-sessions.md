@@ -51,7 +51,7 @@ cookie 与 storage，跨 session 串号正是要防的事。
 `target.close` 关闭的是**调用方**的页面，不影响其他 session；插件卸载时
 `close()` 才整体拆掉所有 session 的 context 与进程。
 
-会话槽位上限由 `maxSessions`（默认 8）控制，超出后关闭最久未使用的 session。
+会话槽位上限由 `maxSessions`（默认 8）控制，超出后关闭最久未使用的 session；它用的 profile 若是 `persistState: true`，关闭前会先保存登录态。
 读取类调用（`runtime.status` / `inspect.console` / `inspect.requests` / `inspect.downloads`）**不会**
 创建槽位，也不会触发淘汰——否则一次查询就会挤掉别人的页面。
 

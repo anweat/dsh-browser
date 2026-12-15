@@ -36,6 +36,11 @@ function validateStep(step: RuleStep): void {
   }
 }
 
+/** Whether a configured pack covers a host; false for a pack that is not configured. */
+export function rulePackMatches(packs: Record<string, RulePackConfig>, id: string, hostname: string): boolean {
+  return matchHost(hostname, packs[id]?.matches ?? [])
+}
+
 export function resolveRulePack(packs: Record<string, RulePackConfig>, id: string | undefined, targetUrl: string): ResolvedRulePack | undefined {
   if (!id) return undefined
   const pack = packs[id]

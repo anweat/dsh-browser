@@ -28,5 +28,7 @@ export interface ResolvedRulePack extends RulePackConfig {
     id: string;
     steps: RuleStep[];
 }
+/** Whether a configured pack covers a host; false for a pack that is not configured. */
+export declare function rulePackMatches(packs: Record<string, RulePackConfig>, id: string, hostname: string): boolean;
 export declare function resolveRulePack(packs: Record<string, RulePackConfig>, id: string | undefined, targetUrl: string): ResolvedRulePack | undefined;
 export declare function applyRuleSteps(page: any, pack: ResolvedRulePack | undefined): Promise<void>;

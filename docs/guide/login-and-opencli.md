@@ -11,6 +11,41 @@
 - 生成登录态：`npx playwright codegen --save-storage=storageState.json`（或复用 `dsh-web-search-pro` 的 `scripts/save-login.mjs`），把产物路径填进 `storageStatePath`。
 - opencli 的社交平台后端（小红书/推特/Reddit/IG/FB）仍需浏览器扩展 + 登录态在线，装好 opencli 也绕不开扩展。
 
+## `persistState` 怎么回写
+
+`persistState: true` 的 profile **只在 context 关闭时写盘**：`target.close`、最后一个页面关闭、context 重建、`maxSessions` 逐出、插件卸载，以及 render / snapshot / 搜索 / 脚本这类一次性 context 用完时。平时的动作不写盘，所以浏览器崩溃、进程被杀或直接退出时，上次写盘之后的变化会丢。
+
+写的是**合并增量**，不是用 context 的全量状态覆盖文件：
+
+- **多个会话共用一个 profile**：关闭时只把“这个 context 相对它载入时改了什么”合并进此刻的文件，所以两边新增的 cookie 和 localStorage 都在，与关闭顺序无关。
+- **冲突**：两边都收到同一个 cookie 的新值时，后关闭的为准。删除、以及只更新有效期的变化，只在文件里仍是本 context 载入时的那个值时才生效；别的会话已经换掉或删掉它时，以文件里的为准，不会把旧值或已删的写回来。合并按单个 cookie 进行，不会识别账号：两个会话用同一个 profile 登录不同账号，得到的是混合状态，请分成两个 profile。
+- **profile 域名之外**的 cookie 不写入；文件里原有的其他域名、过期条目和 IndexedDB 原样保留。
+- **空态保护**：文件里还有可用的 cookie（未过期、值非空），而正在关闭的 context 一个都不剩时，保留现有文件，不写。因此在页面上退出登录不会清掉保存的登录态；**要真正清除，请删除状态文件和它的 `.bak`**（先关掉正在用它的会话）。站点退出时若还留着统计类 cookie，就不算空态，退出会照常写入，这时靠备份找回。
+- **备份**：内容有变化时，先把原文件存成 `<状态文件>.bak`（只留上一版，权限与主文件同为 `0600`），再原子替换。恢复就是把 `.bak` 复制回去。任何一步写失败，原文件都不变；文件损坏（不是合法 JSON）时拒绝覆盖。
+- **看结果**：`runtime.status` 的 `authProfiles[].writeBack` 是本进程最近一次回写的结果：`written`、`unchanged`、`kept`（触发了空态保护）或 `failed`（带原因），不含 cookie 名、值或路径。`target.close` 写失败会报错；逐出时写失败不影响别的会话，只在这里看得到。
+
+被逐出或刚关闭的会话还在写盘时，再次打开同一个 profile 会等它写完（最多 5 秒）。多个**进程**共用一个状态文件时没有跨进程锁，两边若在同一瞬间写，仍可能丢一方的变化。
+
+## 使用 AuthProfile 前要知道的
+
+- **明文凭据**：状态文件和 `.bak` 都是明文 JSON，拿到它就等于拿到登录。写出的文件权限是 `0600`，但在 Windows 上这不构成访问控制，请用系统 ACL 保护所在目录；不要提交到仓库，也不要放进同步盘。不用了就两个都删掉。
+- **存了哪些东西**：cookie（含 HttpOnly）和 localStorage。**不含** sessionStorage、Service Worker、只在页面内存里的登录值；IndexedDB 不采集，手工放进文件的会保留。登录信息只放在这些地方的站点，不能靠 AuthProfile 恢复。
+- **过期 cookie 不会载入**：浏览器创建 context 时直接丢掉它们，页面和服务器都看不到，所以看起来像“登录丢了”。插件回写时把它们留在文件里，但它们不是有效登录。把 `expires` 改成 `-1` 只会让浏览器把它当会话 cookie 收下，并不延长有效期，服务器仍可能拒绝。
+- **父域 cookie**：登录 cookie 常设在父域（`.example.com`）。`allowedDomains` 只写 `www.example.com` 会把它们静默滤掉，要写 `example.com`。代价是匹配按后缀：写了父域，它的**所有**子域都能用这份登录态，包括别人托管内容的子域。
+- **`defaultAuthProfile` 对整个实例生效**：每个没有指名 profile 的会话都会用它，不只是某一个会话。多个会话各用各的登录时不要设它，在 `target.open` 里逐次指名。
+- **已登录的临时会话转不成 AuthProfile**：没有导出当前 context 登录态的动作。要持久化，就用 `persistState` 的 profile 重新打开并登录一次。
+
+## 不写 `authProfile` 时用哪个
+
+| 情况 | 用哪个 profile |
+|---|---|
+| 会话还没有 context | `defaultAuthProfile`（没设就没有） |
+| 还没有页面时先调用了不带 URL 的动作（如 `observe.read`） | 同上。空白页没有域名可查，先载入 profile；第一次 `target.open` 再检查域名，不允许就拒绝（`POLICY_DENIED`） |
+| 会话已有 context，目标域名在它的 profile 允许范围内 | 沿用，不重建 |
+| 会话已有 context，目标域名**不在**允许范围内 | 登录态不跟过去：先按上面的规则保存，再关闭旧 context，按“还没有 context”处理。结果里 `contextRebuilt.changed` 含 `authProfile`，`note` 写明原因；若 `defaultAuthProfile` 也不允许该域名，则拒绝，当前页面不动 |
+
+`rulePack` 同理：省略就沿用，目标域名不匹配时不带过去。显式写了 `authProfile` / `rulePack` 而不允许该域名时直接拒绝，当前页面不动。想在同一个域名上去掉 profile，先 `target.close`。
+
 ## OpenCLI 的安装与查找
 
 要用站点 adapter（`opencli.*`）或 Web Search Pro 的 `browser-opencli` 后端时：`npm i -g @jackwener/opencli`，装完重启 DSH，再调用 `opencli.status`。插件按这个顺序找它：环境变量 `DSH_BROWSER_OPENCLI`（`main.js`、`opencli` 启动器或包目录）→ profile 里自己装的 → `PATH` 上的 `opencli` → `npm root -g` → 常见全局目录（Homebrew、`~/.npm-global`、nvm / fnm / Volta 的各个 Node 版本）。从程序坞启动的桌面版没有 shell 的 `PATH`，所以最后两步专门兜这种情况；找不到时设 `DSH_BROWSER_OPENCLI`。`DSH_BROWSER_OPENCLI` 一旦设置就只认它：路径写错时不会悄悄改用别处的 OpenCLI，而是在 `opencli.status` 里点名报错。
