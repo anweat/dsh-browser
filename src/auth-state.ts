@@ -64,16 +64,20 @@ export function readStateFile(file: string): Record<string, unknown> | undefined
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 const listOf = (value: unknown, valid: (entry: Record<string, unknown>) => boolean): boolean =>
-  value === undefined || value === null || (Array.isArray(value) && value.every(entry => isRecord(entry) && valid(entry)))
-const optional = (value: unknown, type: 'string' | 'number'): boolean => value === undefined || typeof value === type
+  value === undefined || (Array.isArray(value) && value.every(entry => isRecord(entry) && valid(entry)))
+const optional = (value: unknown, type: 'string' | 'number' | 'boolean'): boolean => value === undefined || typeof value === type
 
-/** Whether the parts the merge works on have the types it expects: guessing around a wrong one would write that guess over the file. */
+/**
+ * Whether the fields of a storageState that are there have the right types. One that is left out is fine; one that is
+ * there and wrong, `null` included, is not: guessing around it would write that guess over the file.
+ */
 function validState(value: unknown): value is Record<string, unknown> {
   return isRecord(value)
-    && listOf(value.cookies, cookie => typeof cookie.name === 'string' && typeof cookie.value === 'string' && typeof cookie.domain === 'string' && optional(cookie.path, 'string') && optional(cookie.expires, 'number'))
+    && listOf(value.cookies, cookie => typeof cookie.name === 'string' && typeof cookie.value === 'string' && typeof cookie.domain === 'string' && optional(cookie.path, 'string') && optional(cookie.expires, 'number')
+      && optional(cookie.httpOnly, 'boolean') && optional(cookie.secure, 'boolean') && optional(cookie.sameSite, 'string') && optional(cookie.partitionKey, 'string'))
     && listOf(value.origins, origin => typeof origin.origin === 'string'
       && listOf(origin.localStorage, entry => typeof entry.name === 'string' && typeof entry.value === 'string')
-      && (origin.indexedDB === undefined || origin.indexedDB === null || Array.isArray(origin.indexedDB)))
+      && listOf(origin.indexedDB, () => true))
 }
 
 export class StateFileError extends Error {
@@ -115,25 +119,28 @@ export function computeDelta(baseline: StorageState, current: StorageState, now 
  * Apply changes to the current entries. A value the context itself received (added or replaced) is written. A deletion,
  * or an update that left the value alone (a renewed expiry), only applies while the file still holds the value the context
  * started from: otherwise another session has replaced or deleted that entry since, and that newer fact stands.
+ *
+ * `yields`: a context that ended later has been saved already, so its values are the newer ones. Then a received value
+ * too only applies where nobody else has changed the entry (`gone`: an entry that is there but no longer counts).
  */
-function merge<T>(current: Map<string, T>, delta: readonly Change<T>[], valueOf: (entry: T) => string): void {
+function merge<T>(current: Map<string, T>, delta: readonly Change<T>[], valueOf: (entry: T) => string, yields: boolean, gone: (entry: T) => boolean = () => false): void {
   for (const { key, before, after } of delta) {
     const now = current.get(key)
     const untouched = before !== undefined && now !== undefined && valueOf(now) === valueOf(before)
     if (after === undefined) { if (untouched) current.delete(key) }
-    else if (before === undefined || valueOf(after) !== valueOf(before) || untouched) current.set(key, after)
+    else if (untouched || (yields ? before === undefined && (now === undefined || gone(now)) : before === undefined || valueOf(after) !== valueOf(before))) current.set(key, after)
   }
 }
 
 /** The file's content with a delta merged in; everything the delta does not name (other domains, expired cookies, IndexedDB) is carried over. */
-export function applyDelta(file: Record<string, unknown> | undefined, delta: StateDelta): Record<string, unknown> {
+export function applyDelta(file: Record<string, unknown> | undefined, delta: StateDelta, yields = false, now = Date.now()): Record<string, unknown> {
   const cookies = cookieMap((file?.cookies ?? []) as StorageCookie[])
-  merge(cookies, delta.cookies, cookie => cookie.value)
+  merge(cookies, delta.cookies, cookie => cookie.value, yields, cookie => expired(cookie, now))
   let origins = (file?.origins ?? []) as StorageOrigin[]
   for (const change of delta.origins) {
     const target = origins.find(origin => origin.origin === change.origin)
     const entries = entryMap(target)
-    merge(entries, change.entries, value => value)
+    merge(entries, change.entries, value => value, yields)
     const next: StorageOrigin = { ...target ?? { origin: change.origin }, localStorage: [...entries].map(([name, value]) => ({ name, value })) }
     const empty = entries.size === 0 && !next.indexedDB?.length
     origins = target ? origins.flatMap(origin => origin !== target ? [origin] : empty ? [] : [next]) : empty ? origins : [...origins, next]
@@ -191,18 +198,19 @@ function replaceWithBackup(file: string, content: string, previous: string | und
  * context has none left (it was logged out, wiped, or bounced to a login page) or the merge would leave none (two
  * sessions each dropped a part), the file's cookies stay and only new localStorage keys are added. Otherwise all changes
  * are merged. Nothing is written when nothing changed. A file that does not exist yet is created; one that cannot be
- * read as a storageState is left as it is, and so is its backup.
+ * read as a storageState is left as it is, and so is its backup. `overtaken`: a context that ended later has been saved
+ * already; what it changed stands.
  */
-export function writeBackState(file: string, domains: readonly string[], baseline: StorageState, current: StorageState): WriteBackOutcome {
+export function writeBackState(file: string, domains: readonly string[], baseline: StorageState, current: StorageState, overtaken = false): WriteBackOutcome {
   const existing = readStateFile(file)
   const now = Date.now()
   const usable = (state: Record<string, unknown> | undefined) => live(scopeState(state, domains).cookies, now) > 0
   let delta = computeDelta(baseline, current, now)
-  let merged = applyDelta(existing, delta)
+  let merged = applyDelta(existing, delta, overtaken, now)
   const keep = existing !== undefined && delta.cookies.length > 0 && usable(existing) && (live(current.cookies, now) === 0 || !usable(merged))
   if (keep) {
     delta = additionsOnly(existing, delta)
-    merged = applyDelta(existing, delta)
+    merged = applyDelta(existing, delta, overtaken, now)
   }
   if (existing && JSON.stringify(merged) === JSON.stringify(applyDelta(existing, { cookies: [], origins: [] }))) return keep ? 'kept' : 'unchanged'
   try {
@@ -218,10 +226,14 @@ export function writeBackState(file: string, domains: readonly string[], baselin
 /** Windows refuses to replace a file another program has open (a virus scanner, a sync tool); that usually passes quickly. */
 const BUSY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES'])
 
-/** {@link writeBackState}, retried for up to two seconds on Windows while the file is busy. Each try merges into the file as it is then. */
-export async function writeBackStateWithRetry(...args: Parameters<typeof writeBackState>): Promise<WriteBackOutcome> {
+/**
+ * {@link writeBackState}, retried for up to two seconds on Windows while the file is busy. Each try merges into the file
+ * as it is then, after `check`, which throws when the save is no longer wanted and says whether it has been overtaken.
+ */
+export async function writeBackStateWithRetry(file: string, domains: readonly string[], baseline: StorageState, current: StorageState, check: () => boolean = () => false): Promise<WriteBackOutcome> {
   for (let delay = 50; ; delay *= 2) {
-    try { return writeBackState(...args) } catch (error) {
+    const overtaken = check()
+    try { return writeBackState(file, domains, baseline, current, overtaken) } catch (error) {
       if (process.platform !== 'win32' || delay > 1_000 || !BUSY_CODES.has((error as StateFileError).code ?? '')) throw error
       await new Promise(resolve => setTimeout(resolve, delay))
     }

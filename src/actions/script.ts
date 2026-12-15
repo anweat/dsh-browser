@@ -19,7 +19,7 @@ export const SCRIPT_ACTIONS: ActionDef[] = [
     async execute(args, ctx) {
       const approved = ctx.approvedOrigin
       try {
-        return await ctx.service.evaluate(args.expression, { ...args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}, session: ctx.session, ...approved ? { expectOrigin: approved.origin } : {} })
+        return await ctx.service.evaluate(args.expression, { ...args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}, session: ctx.session, ...approved ? { expectOrigin: approved.origin, expectPage: approved.page } : {} })
       } catch (error) {
         if (error instanceof OriginChangedError) approved?.blocked()
         throw error

@@ -3,8 +3,8 @@
  * by a passed `autoReview`. It only ever sees an `ask`; a `deny` never reaches it, and whatever does not clearly match
  * leaves the `ask` as it was.
  *
- * An allowed call is bound to the origin that was checked: `originFor` hands that origin to the executor, which runs the
- * script only in a document of that origin (see `BrowserService.evaluate`).
+ * An allowed call is bound to the page and the origin that were checked, as they were when the check began: `originFor`
+ * hands both to the executor, which runs the script only in that page, in a document of that origin (see `BrowserService.evaluate`).
  *
  * Every automatic decision is written to `auto-approval.jsonl` in the plugin data directory before the call runs. If
  * the record cannot be written, the call asks.
@@ -31,8 +31,11 @@ export interface AutoApprovalDeps {
     autoReview: AutoReviewPolicy;
     /** Append-only record file. */
     logFile: string;
-    /** The URL of the session's live page; undefined when there is none or it cannot be read. Must not create anything. */
-    pageUrl(session: string): string | undefined;
+    /** The session's live page: the object itself, which tells it from any later one, and its URL if that can be read. Must not create anything. */
+    livePage(session: string): {
+        page: unknown;
+        url?: string;
+    } | undefined;
     /** Whether the session's page holds a saved login state (an auth profile or the global state file). */
     usesSavedLogin(session: string): boolean;
     llm(): ReviewLlm | undefined;
@@ -47,7 +50,8 @@ export interface PendingCall {
 }
 /** What the executor needs to hold an automatic approval to its origin. */
 export interface ApprovedOrigin {
-    origin: string;
+    origin: string; /** The page that was open when the check began. */
+    page: unknown;
     blocked(): void;
 }
 export declare class AutoApproval {

@@ -34,7 +34,9 @@ async function setup(t: TestContext, overrides: Record<string, unknown> = {}, in
     if (url.pathname === '/set') res.setHeader('set-cookie', [...url.searchParams].map(([name, value]) => `${name}=${value}; Path=/; HttpOnly; Max-Age=600000`))
     if (url.pathname === '/drop') res.setHeader('set-cookie', [...url.searchParams.keys()].map(name => `${name}=; Path=/; Max-Age=0`))
     if (url.pathname === '/go') { res.writeHead(302, { location: url.searchParams.get('to')! }); res.end(); return }
+    if (url.pathname === '/hang') return
     res.setHeader('content-type', 'text/html')
+    if (url.pathname === '/slow') { setTimeout(() => res.end(`<title>slow ${url.search}</title>`), 400); return }
     res.end('<title>fixture</title><p>fixture</p><button id="rule" onclick="fetch(\'/clicked\')">rule</button>')
   })
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -310,16 +312,19 @@ function gate(target: any, method: string) {
   return { release, reached }
 }
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+/** Wait for something that follows by itself; a caller of a cancelled call does not wait for its clean-up. Gives up after 5 s. */
+async function until(reached: () => boolean) { for (let i = 0; i < 250 && !reached(); i++) await pause(20) }
 
 test('a session evicted while it waits to open fails clearly and leaves nothing behind', async t => {
   const f = await setup(t, { maxSessions: 1 })
   await f.open('A', '/set?a=1')
   const saving = gate(f.context('A'), 'storageState')
-  const refused = assert.rejects(f.open('B', '/set?b=1'), /session has been closed while its page was being opened.*maxSessions/)
+  const refused = assert.rejects(f.open('B', '/set?b=1'), /session has been closed while this call was running.*maxSessions/)
   await saving.reached
   await f.open('C', '/whoami', {}) // evicts B, which has no context yet
   saving.release()
   await refused
+  await until(() => f.saved().includes('a=1') && (f.service as any).browser.contexts().length === 1)
   assert.deepEqual([...(f.service as any).sessions.keys()], ['C'])
   assert.equal((f.service as any).browser.contexts().length, 1, 'only the session that is open has a context')
   assert.equal(f.seen.filter(request => request.path === '/set').length, 1, 'B requested nothing')
@@ -347,7 +352,7 @@ test('a session evicted while its page is being created is closed once and repor
       return context
     }
   })
-  const refused = assert.rejects(f.open('B', '/whoami'), /session has been closed while its page was being opened/)
+  const refused = assert.rejects(f.open('B', '/whoami'), /session has been closed while this call was running/)
   await made
   await creating.reached
   await f.open('C', '/whoami', {})
@@ -440,7 +445,7 @@ test('service.close reports a login state that was not saved in time, also one o
   await f.open('B', '/whoami', {})
   await saving.reached
   const browser = (f.service as any).browser
-  await assert.rejects(f.service.close(), /auth profile p was not saved: the browser was closed before its state was read/)
+  await assert.rejects(f.service.close(), /auth profile p was not saved: the browser was closed before that was done/)
   assert.equal(browser.isConnected(), false)
   assert.equal((await f.service.status()).authProfiles[0]!.writeBack?.outcome, 'failed')
   saving.release()
@@ -538,4 +543,212 @@ test('unloading the plugin says which profile was not saved, without a path or a
   assert.equal(warned.length, 1)
   assert.match(warned[0]!, /login state of auth profile p was not saved/)
   for (const secret of ['secretName', 'secretValue', f.dir]) assert.ok(!warned[0]!.includes(secret))
+})
+
+// --- what changes hands while something waits -------------------------------------
+
+/** Let a context's state be read now, but hand it over only on `release()`: a save that is late. */
+function lateCapture(context: any) {
+  const storageState = context.storageState.bind(context)
+  let release!: () => void
+  let arrived!: () => void
+  const open = new Promise<void>(resolve => { release = resolve })
+  const reached = new Promise<void>(resolve => { arrived = resolve })
+  context.storageState = async () => { const state = await storageState(); arrived(); await open; return state }
+  return { release, reached }
+}
+const within = <T>(promise: Promise<T>, ms: number, what: string): Promise<T> => Promise.race([promise, pause(ms).then(() => { throw new Error('too slow: ' + what) })])
+
+test('a save that service.close gave up on changes neither the file nor the status later', async t => {
+  const f = await setup(t)
+  ;(f.service as any).shutdownWaitMs = 300
+  await f.open('A', '/set?token=old')
+  const late = lateCapture(f.context('A'))
+  await assert.rejects(f.service.close(), /was not saved/)
+  await f.open('B', '/set?token=new')
+  await f.close('B')
+  const status = (await f.service.status()).authProfiles[0]!.writeBack
+  assert.equal(status?.outcome, 'written')
+  const file = fs.readFileSync(f.stateFile, 'utf8')
+  const backup = fs.readFileSync(f.stateFile + '.bak', 'utf8')
+  late.release()
+  await pause(150)
+  assert.deepEqual(f.saved(), ['init=v', 'token=new'])
+  assert.equal(fs.readFileSync(f.stateFile, 'utf8'), file)
+  assert.equal(fs.readFileSync(f.stateFile + '.bak', 'utf8'), backup)
+  assert.deepEqual((await f.service.status()).authProfiles[0]!.writeBack, status)
+})
+
+test('a save that is overtaken by a later one does not bring its older values back', async t => {
+  const f = await setup(t, { maxSessions: 1 })
+  ;(f.service as any).writeBackWaitMs = 100
+  await f.open('A', '/set?token=old&fromA=1')
+  const late = lateCapture(f.context('A'))
+  await f.open('B', '/set?token=new') // evicts A and gives up waiting for its save
+  await f.close('B')
+  assert.deepEqual(f.saved(), ['init=v', 'token=new'])
+  late.release()
+  await pause(200)
+  assert.deepEqual(f.saved(), ['fromA=1', 'init=v', 'token=new'])
+})
+
+test('a context whose creation fails after service.close does not start a browser again', async t => {
+  const f = await setup(t)
+  ;(f.service as any).shutdownWaitMs = 200
+  await f.open('A', '/whoami', {})
+  const launched: any[] = []
+  const track = (f.service as any).trackBrowser.bind(f.service)
+  ;(f.service as any).trackBrowser = (browser: any) => { launched.push(browser); return track(browser) }
+  const creating = gate((f.service as any).browser, 'newContext')
+  const refused = assert.rejects(f.open('B', '/whoami'), /has been closed/)
+  await creating.reached
+  await f.service.close()
+  creating.release()
+  await refused
+  await pause(300)
+  assert.equal(launched.length, 0)
+  assert.ok((f.service as any).browser === undefined)
+})
+
+test('a closed session does not start a browser for the context it no longer wants', async t => {
+  const f = await setup(t)
+  await f.open('A', '/whoami', {})
+  const creating = gate((f.service as any).browser, 'newContext')
+  const refused = assert.rejects(f.open('B', '/whoami'), /has been closed/)
+  await creating.reached
+  await f.close('B')
+  await (f.service as any).browser.close()
+  creating.release()
+  await refused
+  await pause(300)
+  assert.ok((f.service as any).browser === undefined)
+})
+
+test('a login state that was saved is not reported as lost because the context is slow to close', async t => {
+  const f = await setup(t)
+  ;(f.service as any).shutdownWaitMs = 500
+  await f.open('A', '/set?a=1')
+  const closing = gate(f.context('A'), 'close')
+  await f.service.close()
+  assert.deepEqual(f.saved(), ['a=1', 'init=v'])
+  assert.equal((await f.service.status()).authProfiles[0]!.writeBack?.outcome, 'written')
+  closing.release()
+})
+
+test('a one-off context that is in use at service.close has its login state saved too', async t => {
+  const f = await setup(t)
+  const rendering = assert.rejects(f.service.render(f.base + '/set?r=1', [], { authProfile: 'p', waitMs: 5_000 }))
+  while (!f.seen.length) await pause(20)
+  await pause(1_000)
+  await f.service.close()
+  await rendering
+  assert.deepEqual(f.saved(), ['init=v', 'r=1'])
+})
+
+test('a field that is null is refused on load and on save, and costs no backup', async t => {
+  const f = await setup(t)
+  await f.open('A', '/set?a=1')
+  await f.close('A')
+  const backup = fs.readFileSync(f.stateFile + '.bak', 'utf8')
+  await f.open('A', '/set?b=1')
+  const broken = '{"cookies":null,"origins":[]}'
+  fs.writeFileSync(f.stateFile, broken)
+  await assert.rejects(f.close('A'), /does not have the structure/)
+  await assert.rejects(f.open('B', '/whoami'), /does not have the structure/)
+  assert.equal(fs.readFileSync(f.stateFile, 'utf8'), broken)
+  assert.equal(fs.readFileSync(f.stateFile + '.bak', 'utf8'), backup)
+})
+
+test('opens on one session at the same time run one after the other, each with its own result', async t => {
+  const f = await setup(t)
+  const opened = await Promise.all(['1', '2', '3'].map(n => f.open('A', '/slow?' + n)))
+  assert.deepEqual(opened.map(result => result.title), ['slow ?1', 'slow ?2', 'slow ?3'])
+  assert.equal((f.service as any).browser.contexts().length, 1)
+})
+
+test('mixed calls on one session at the same time all finish', async t => {
+  const f = await setup(t)
+  const results = await within(Promise.all([
+    f.open('A', '/slow?1'),
+    f.service.read({ session: 'A' }),
+    recipeTo(f, f.base + '/slow?2', { allowedDomains: ['127.0.0.1'] }),
+    f.open('A', '/slow?3'),
+    f.service.read({ session: 'A' }),
+  ]), 30_000, 'mixed calls')
+  // A read waits for the opens before it, not the other way round: the next one may already have moved on.
+  assert.match((results[1] as any).title, /^(slow \?1|fixture)$/)
+  assert.equal((results[3] as any).title, 'slow ?3')
+})
+
+test('closing a session cancels an open that waits for a save: no page appears afterwards', async t => {
+  const f = await setup(t)
+  await f.open('A', '/set?a=1')
+  const saving = gate(f.context('A'), 'storageState')
+  const closing = f.close('A')
+  await saving.reached
+  const refused = assert.rejects(f.open('B', '/set?b=1'), /session has been closed/)
+  await pause(50)
+  await within(f.close('B'), 1_000, 'closing B')
+  saving.release()
+  await Promise.all([closing, refused])
+  await pause(200)
+  assert.equal(f.context('B'), undefined)
+  assert.equal((f.service as any).browser.contexts().length, 0)
+  assert.equal(f.seen.filter(request => request.path === '/set').length, 1)
+})
+
+test('closing a session does not wait for its navigation, cancels what is queued, and the session can open again at once', async t => {
+  const f = await setup(t)
+  const refused = ['/hang', '/whoami'].map(url => assert.rejects(f.open('A', url), /session has been closed/))
+  while (!f.seen.some(request => request.path === '/hang')) await pause(20)
+  await within(f.close('A'), 2_000, 'closing during a navigation')
+  await within(Promise.all(refused), 2_000, 'the cancelled opens')
+  assert.equal(f.seen.filter(request => request.path === '/whoami').length, 0)
+  assert.equal((await within(f.open('A', '/whoami'), 5_000, 'the next open')).title, 'fixture')
+})
+
+test('a cancelled open that is stuck does not hold up the next one, and does not take its place later', async t => {
+  const f = await setup(t)
+  await f.open('X', '/whoami', {})
+  const browser = (f.service as any).browser
+  const original = browser.newContext
+  const creating = gate(browser, 'newContext')
+  const refused = assert.rejects(f.open('A', '/set?stuck=1'), /session has been closed/)
+  await creating.reached
+  browser.newContext = original
+  await f.close('A')
+  await within(f.open('A', '/whoami'), 5_000, 'the next open')
+  const context = f.context('A')
+  creating.release()
+  await refused
+  assert.ok(f.context('A') === context)
+  await pause(200)
+  assert.equal(browser.contexts().length, 2)
+  assert.equal(f.seen.filter(request => request.path === '/set').length, 0)
+})
+
+test('closing a session cancels a navigation that waits for its turn at the site', async t => {
+  const f = await setup(t)
+  await f.open('A', '/whoami')
+  ;(f.service as any).usageGovernor.noteResponse(f.base, 429, 60_000)
+  const refused = assert.rejects(f.open('A', '/set?late=1'), /session has been closed/)
+  await pause(50)
+  await f.close('A')
+  await within(refused, 1_000, 'the cancelled open')
+  assert.equal(f.seen.filter(request => request.path === '/set').length, 0)
+})
+
+test('a login profile that is taken away while its context is being created is not used', async t => {
+  const f = await setup(t)
+  await f.open('X', '/whoami', {})
+  const creating = gate((f.service as any).browser, 'newContext')
+  const refused = assert.rejects(f.open('A', '/whoami'), /auth profile p .*changed/)
+  await creating.reached
+  const requests = f.seen.length
+  ;(f.service as any).authProfiles.replace({})
+  creating.release()
+  await refused
+  assert.equal(f.seen.length, requests)
+  await pause(200)
+  assert.equal((f.service as any).browser.contexts().length, 1)
 })

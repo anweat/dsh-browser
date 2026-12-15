@@ -51,6 +51,8 @@ cookie 与 storage，跨 session 串号正是要防的事。
 `target.close` 关闭的是**调用方**的页面，不影响其他 session；插件卸载时
 `close()` 才整体拆掉所有 session 的 context 与进程。
 
+同一个 session 同时来的几次打开（`target.open`、带 `url` 的配方、配方里的 `goto`）**依次执行**，前一次的页面加载完才轮到下一次，不会互相打断；读取和操作类动作等排在它前面的打开完成后才开始。`target.close`、`maxSessions` 逐出和插件卸载**不等导航**：还没完成和还在排队的打开立即报错（`this session has been closed while this call was running`），之后也不会再冒出页面。关闭后可以马上重新打开。
+
 会话槽位上限由 `maxSessions`（默认 8）控制，超出后关闭最久未使用的 session；它用的 profile 若是 `persistState: true`，关闭前会先保存登录态。
 读取类调用（`runtime.status` / `inspect.console` / `inspect.requests` / `inspect.downloads`）**不会**
 创建槽位，也不会触发淘汰——否则一次查询就会挤掉别人的页面。
@@ -84,5 +86,10 @@ for (const tool of browser.tools) {  // browser_index、browser_call
 
 - 放宽浏览器限制（审批类别 `policy`）在 `ask: 'allow'` 下默认仍被拒绝，除非同时给 `policyAsk: 'allow'`。
 - 浏览器在第一次需要它的动作时才启动。
+- **`browser.close()` 会报错，请处理它**：`persistState` 的登录态没存上时，它在关掉浏览器之后 reject，信息只含 profile 名和原因，不含路径和 cookie。调用方应当记录或提示这个错误；用 `.catch(() => {})` 吞掉的话，用户不会知道登录没保存。
+
+  ```js
+  await browser.close().catch(error => console.error(error.message))
+  ```
 - 依赖：除了随包安装的 `playwright` / `patchright`，还要装 `@deepseek-ai/schemastery`（`>=3.20.0 <4`，解析配置用；在 DSH 里由宿主提供，所以它是可选 peer）。没装时 import 会报 `Cannot find package '@deepseek-ai/schemastery'`。
 - 和 `feat/mcp-server` 分支上的版本相比，`browser_index` 根视图的运行状态少了 `opencliVersion`：那个分支在装了不支持的 OpenCLI 时会写出它的版本，依赖还没合并的 OpenCLI 2.x 支持（PR #51）。#51 合并时要在 `src/standalone.ts` 里补回 `...status.opencliUnsupported ? { opencliVersion: status.opencliVersion } : {}`。

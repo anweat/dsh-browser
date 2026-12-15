@@ -63,7 +63,7 @@ export declare class StateFileError extends Error {
  */
 export declare function computeDelta(baseline: StorageState, current: StorageState, now?: number): StateDelta;
 /** The file's content with a delta merged in; everything the delta does not name (other domains, expired cookies, IndexedDB) is carried over. */
-export declare function applyDelta(file: Record<string, unknown> | undefined, delta: StateDelta): Record<string, unknown>;
+export declare function applyDelta(file: Record<string, unknown> | undefined, delta: StateDelta, yields?: boolean, now?: number): Record<string, unknown>;
 /**
  * Merge what a closing context changed into its state file.
  *
@@ -71,9 +71,13 @@ export declare function applyDelta(file: Record<string, unknown> | undefined, de
  * context has none left (it was logged out, wiped, or bounced to a login page) or the merge would leave none (two
  * sessions each dropped a part), the file's cookies stay and only new localStorage keys are added. Otherwise all changes
  * are merged. Nothing is written when nothing changed. A file that does not exist yet is created; one that cannot be
- * read as a storageState is left as it is, and so is its backup.
+ * read as a storageState is left as it is, and so is its backup. `overtaken`: a context that ended later has been saved
+ * already; what it changed stands.
  */
-export declare function writeBackState(file: string, domains: readonly string[], baseline: StorageState, current: StorageState): WriteBackOutcome;
-/** {@link writeBackState}, retried for up to two seconds on Windows while the file is busy. Each try merges into the file as it is then. */
-export declare function writeBackStateWithRetry(...args: Parameters<typeof writeBackState>): Promise<WriteBackOutcome>;
+export declare function writeBackState(file: string, domains: readonly string[], baseline: StorageState, current: StorageState, overtaken?: boolean): WriteBackOutcome;
+/**
+ * {@link writeBackState}, retried for up to two seconds on Windows while the file is busy. Each try merges into the file
+ * as it is then, after `check`, which throws when the save is no longer wanted and says whether it has been overtaken.
+ */
+export declare function writeBackStateWithRetry(file: string, domains: readonly string[], baseline: StorageState, current: StorageState, check?: () => boolean): Promise<WriteBackOutcome>;
 export {};

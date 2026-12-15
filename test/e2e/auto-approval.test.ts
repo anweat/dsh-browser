@@ -320,4 +320,48 @@ describe('automatic approval of script.evaluate in the real tool pipeline', { sk
     await assert.rejects(run, OriginChangedError)
     assert.equal(service.sessionState(undefined)?.page, undefined)
   })
+
+  it('a page that replaces the reviewed one on the same origin during the review is not scripted', async () => {
+    const a = await site()
+    let replace = async () => {}
+    const { action, asked, log, browser } = await host({ autoReview: { enabled: true } }, { onReview: () => replace() })
+    await action('target.open', { url: `${a.base}/index.html` })
+    const before = browser.sessionState({ id: S })!.page
+    replace = async () => { await browser.open(`${a.base}/index.html`, { session: sessionKeyFor({ id: S }), viewport: { width: 700, height: 500 } }) }
+    a.resetHits()
+    const envelope = await action('script.evaluate', { expression: 'fetch("/hit?who=swapped").then(() => 1)' })
+    assert.ok(browser.sessionState({ id: S })!.page !== before, 'the page was replaced')
+    assert.equal(envelope.error?.code, 'TARGET_STALE', JSON.stringify(envelope))
+    assert.equal(a.hits().swapped, undefined)
+    assert.equal(asked.length, 0)
+    assert.deepEqual(log().map(entry => entry.outcome), ['allowed', 'blocked'])
+  })
+
+  it('a grant covers the page it was checked for, not one that replaces it before the script runs', async () => {
+    const a = await site()
+    const { action, log, browser } = await host({ evaluateGrants: [{ session: S, origin: a.base }] })
+    await action('target.open', { url: `${a.base}/index.html` })
+    const evaluate = browser.evaluate.bind(browser)
+    browser.evaluate = async (expression, opts) => {
+      await browser.open(`${a.base}/index.html`, { session: sessionKeyFor({ id: S }), viewport: { width: 700, height: 500 } })
+      return evaluate(expression, opts)
+    }
+    const envelope = await action('script.evaluate', { expression: 'fetch("/hit?who=granted").then(() => 1)' })
+    assert.equal(envelope.error?.code, 'TARGET_STALE', JSON.stringify(envelope))
+    assert.equal(a.hits().granted, undefined)
+    assert.deepEqual(log().map(entry => entry.outcome), ['allowed', 'blocked'])
+  })
+
+  it('a script that timed out before it was sent does not run later', async () => {
+    const a = await site()
+    const service = new BrowserService(resolveConfig({ enabled: true, headless: true, verbose: false, ...browserConfig } as never))
+    cleanups.push(() => service.close())
+    await service.open(`${a.base}/index.html`)
+    const page = service.sessionState(undefined)!.page
+    const original = page.evaluateHandle.bind(page)
+    page.evaluateHandle = async (source: string) => { await new Promise(resolve => setTimeout(resolve, 1_500)); return original(source) }
+    await assert.rejects(service.evaluate('fetch("/hit?who=late").then(() => 1)', { expectOrigin: a.base, timeoutMs: 1_000 }), /timed out/)
+    await new Promise(resolve => setTimeout(resolve, 1_000))
+    assert.equal(a.hits().late, undefined)
+  })
 })

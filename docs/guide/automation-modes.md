@@ -70,7 +70,7 @@ autoReview:
 ### 两种方式共同的规则
 
 - **拒绝不会变成允许**：`read-only` 下仍拒绝；会话的 DSH 审批策略不是 `ask`（例如 `never`）时，两种方式都不生效，调用照旧被拒绝。宿主没有 `approval` 服务时也不生效。
-- **执行前再核对**：放行绑定到检查时的 origin。页面在检查之后跳到别的网站，或者会话换了页面、重建了 context（即使 origin 相同），脚本不会执行，返回 `TARGET_STALE`；核对与执行在同一个页面文档里完成，中间发生跳转则执行失败。
+- **执行前再核对**：放行绑定到**开始检查时的那个页面**和它的 origin。页面在检查或审查期间跳到别的网站，或者会话换了页面、重建了 context（即使 origin 相同），脚本不会执行，返回 `TARGET_STALE`；核对与执行在同一个页面文档里完成，中间发生跳转则执行失败。
 - **iframe**：只看顶层页面的 origin，脚本也只在顶层页面里运行。页面里嵌了别的网站的 iframe，不影响命中，脚本受浏览器同源限制，读不到 iframe 的内容；放行 iframe 的 origin 不会放行外层页面。
 - **记录**：每次自动决定写一行到 `$DSH_HOME/data/browser/auto-approval.jsonl`：时间、会话、origin、动作、依据（`grant` / `review` / `review-reused`）、结论（`allowed` / `asked` / `blocked`）、简短理由。不含脚本、Cookie 或完整网址。超过 1 MB 时旧文件改名为 `.1`，只留一份。记录写不进去就不放行。
 - **查看**：`inspect.policy` 的 `autoApproval` 列出生效的放行项、审查设置和最近 10 条记录；别的会话的 id 显示为 `another session`。两种方式都没开时没有这一项。

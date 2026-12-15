@@ -185,6 +185,12 @@ for (const [what, content] of Object.entries({
   'a cookie value that is not text': { cookies: [{ name: 'made-up-secret', value: 1, domain: 'example.com' }], origins: [] },
   'origins that are not a list': { cookies: [], origins: 'made-up-secret' },
   'localStorage that is not a list': { cookies: [], origins: [{ origin: 'https://example.com', localStorage: { token: 'made-up-secret' } }] },
+  'cookies that are null': { cookies: null, origins: [] },
+  'a cookie expiry that is null': { cookies: [{ ...cookie('made-up-secret'), expires: null }], origins: [] },
+  'a cookie flag that is not a boolean': { cookies: [{ ...cookie('made-up-secret'), httpOnly: 'yes' }], origins: [] },
+  'origins that are null': { cookies: [], origins: null },
+  'localStorage that is null': { cookies: [], origins: [{ origin: 'https://example.com', localStorage: null }] },
+  'IndexedDB that is null': { cookies: [], origins: [{ origin: 'https://example.com', localStorage: [], indexedDB: null }] },
   'a list instead of a state': ['made-up-secret'],
   'null': null,
 })) {
@@ -230,4 +236,33 @@ test('a parent-domain cookie needs the parent domain in the list, which then cov
   const names = (domains: string[]) => scopeState({ cookies }, domains).cookies.map(entry => entry.name)
   assert.deepEqual(names(['www.example.com']), ['www'])
   assert.deepEqual(names(['example.com']), ['parent', 'www', 'mail'])
+})
+
+test('fields that are left out are fine', t => {
+  const f = stateFile(t, { origins: [{ origin: 'https://example.com' }] })
+  assert.equal(writeBackState(f.file, DOMAINS, state([]), state([cookie('a')])), 'written')
+  assert.deepEqual(f.cookies(), ['a=v'])
+})
+
+test('a save that was overtaken only adds what nobody has changed since', t => {
+  const f = stateFile(t, state([cookie('token', 'newer'), cookie('both', 'newer'), cookie('stale', 'v', { expires: 1 }), cookie('old')]))
+  const result = writeBackState(f.file, DOMAINS, state([cookie('token', 'loaded'), cookie('gone'), cookie('old')]), state([cookie('token', 'older'), cookie('gone', 'older'), cookie('both', 'older'), cookie('stale', 'fresh'), cookie('added'), cookie('old', 'rotated')]), true)
+  assert.equal(result, 'written')
+  assert.deepEqual(f.cookies().sort(), ['added=v', 'both=newer', 'old=rotated', 'stale=fresh', 'token=newer'])
+})
+
+test('a save that is given up while the file is busy does not try again', async t => {
+  const f = stateFile(t, state([cookie('a')]))
+  const before = fs.readFileSync(f.file, 'utf8')
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+  t.after(() => Object.defineProperty(process, 'platform', platform))
+  let wanted = true
+  let tries = 0
+  t.mock.method(fs, 'renameSync', () => { tries++; throw Object.assign(new Error('busy'), { code: 'EBUSY' }) })
+  const saving = writeBackStateWithRetry(f.file, DOMAINS, state([cookie('a')]), state([cookie('b')]), () => { if (!wanted) throw new Error('given up'); return false })
+  wanted = false
+  await assert.rejects(saving, /given up/)
+  assert.equal(tries, 1)
+  assert.equal(fs.readFileSync(f.file, 'utf8'), before)
 })

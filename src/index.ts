@@ -84,7 +84,10 @@ export function apply(ctx: Context, config: Config): void {
     grants: resolved.evaluateGrants,
     autoReview: resolved.autoReview,
     logFile: path.join(resolved.dataDir, 'auto-approval.jsonl'),
-    pageUrl: session => service.pageStamp(sessionKeyFor({ id: session }))?.url,
+    livePage: session => {
+      const page = service.sessionState({ id: session })?.page
+      return page && { page, ...service.pageStamp(sessionKeyFor({ id: session })) }
+    },
     usesSavedLogin: session => !!resolved.storageStatePath || !!service.sessionState({ id: session })?.profile,
     llm: () => llm,
     approvalPolicy: agent => approval && (approval.overrideOf((agent as { session?: unknown }).session) ?? approval.config?.policy ?? 'ask'),

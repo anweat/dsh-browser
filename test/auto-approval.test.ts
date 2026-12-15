@@ -18,6 +18,7 @@ import { Config, resolveConfig } from '../src/config.ts'
 const PASS = '{"decision":"allow","related":true,"necessary":true,"confidence":"high","reason":"needed_for_task"}'
 const REFUSE = '{"decision":"ask","related":false,"necessary":false,"confidence":"high","reason":"origin_unrelated"}'
 const ORIGIN = 'https://shop.example.com'
+const PAGE = {}
 
 /** A finished answer as the Host's llm service streams it. */
 async function* answer(text: string, finish: unknown = { kind: 'stop' }): AsyncGenerator<unknown> {
@@ -43,7 +44,7 @@ function setup(t: { after(fn: () => void): void }, over: Partial<AutoApprovalDep
   const logFile = path.join(dir, 'data', 'auto-approval.jsonl')
   const auto = new AutoApproval({
     grants: [], autoReview: { enabled: false, timeoutMs: 1_000, reuseMs: 60_000 }, logFile,
-    pageUrl: () => `${ORIGIN}/list?token=abc#x`, usesSavedLogin: () => false, approvalPolicy: () => 'ask',
+    livePage: () => ({ page: PAGE, url: `${ORIGIN}/list?token=abc#x` }), usesSavedLogin: () => false, approvalPolicy: () => 'ask',
     llm: () => ({ stream: options => { requests.push(options); return stream(options) } }),
     ...over,
   })
@@ -116,7 +117,7 @@ test('with nothing configured the ask comes back untouched, unlogged and without
 
 test('a grant matches exactly one session, one origin and script.evaluate', async t => {
   let url: string | undefined = `${ORIGIN}/a?secret=1`
-  const { ask, auto, log } = setup(t, { grants: [{ session: 'S1', origin: ORIGIN }], pageUrl: () => url })
+  const { ask, auto, log } = setup(t, { grants: [{ session: 'S1', origin: ORIGIN }], livePage: () => ({ page: PAGE, url }) })
   const hit = await ask('document.cookie')
   assert.deepEqual(hit.result, { kind: 'allow' })
   assert.equal(auto.originFor(hit.exec)?.origin, ORIGIN)
@@ -138,7 +139,7 @@ test('a grant matches exactly one session, one origin and script.evaluate', asyn
 
 test('an unreadable page or an unwritable record falls back to the ask', async t => {
   const grants = [{ session: 'S1', origin: ORIGIN }]
-  const throwing = setup(t, { grants, pageUrl: () => { throw new Error('closed') } })
+  const throwing = setup(t, { grants, livePage: () => { throw new Error('closed') } })
   assert.equal((await throwing.ask()).result.kind, 'ask')
   const blocked = setup(t, { grants, logFile: path.join(os.devNull, 'x', 'log') })
   assert.equal((await blocked.ask()).result.kind, 'ask')
@@ -305,7 +306,7 @@ test('no model, no route, no task and an oversized task ask the user', async t =
 test('a pass is reused only for the same session, origin, script and task, and only until it expires', async t => {
   let clock = 1_000_000
   let url = `${ORIGIN}/a`
-  const { ask, requests, log } = setup(t, { autoReview: REVIEW_ON, now: () => clock, pageUrl: () => url })
+  const { ask, requests, log } = setup(t, { autoReview: REVIEW_ON, now: () => clock, livePage: () => ({ page: PAGE, url }) })
   const calls = async (label: string, expected: number, ...args: Parameters<typeof ask>) => {
     assert.equal((await ask(...args)).result.kind, 'allow', label)
     assert.equal(requests.length, expected, label)
