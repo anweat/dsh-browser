@@ -35,6 +35,8 @@ import { filterOpencliCatalog, parseOpencliCatalog, type OpencliCatalogFilter, t
 import { UsageGovernor } from './usage-policy.ts'
 import { PolicyOverlayStore, domainBase, type AuditEntry, type ChangeMeta, type Direction, type PolicyChange, type PolicyDiff } from './policy-overlay.ts'
 import { installDialogGuard } from './dialogs.ts'
+import { httpOrigin } from './auto-approval-config.ts'
+import { OriginChangedError } from './actions/errors.ts'
 import { TargetStaleError, resolveLocator, withStrictLocator, type BrowserTarget } from './locator.ts'
 import { SENSITIVE_NAME, SessionJournal } from './journal.ts'
 import { describeScan, fitObservation, normalizeObserve, scanPage, scopeBase, type ObserveRegion, type ObserveSection } from './observe.ts'
@@ -493,6 +495,20 @@ export function sessionKeyFor(agent: SessionIdentity | undefined): string {
   const own = (agent as { readonly id?: unknown } | undefined)?.id
   if (typeof own === 'string' && own) return `session:${own}`
   return SHARED_SESSION
+}
+
+/**
+ * Run a script only if the page's document is of `origin`. The handle ties the check and the script to one JavaScript
+ * context: a navigation in between destroys that context, so the script fails instead of running in the next document.
+ */
+async function evaluateOnOrigin(page: any, script: string, origin: string): Promise<unknown> {
+  const document = await page.evaluateHandle('document')
+  try {
+    if (await document.evaluate('location.origin') !== origin) throw new OriginChangedError(origin)
+    return await document.evaluate(script)
+  } finally {
+    await document.dispose().catch(() => {})
+  }
 }
 
 /** The two shapes a live Agent presents for session identity. */
@@ -1637,10 +1653,14 @@ export class BrowserService {
     return { ...await this.readState(page, true), files: resolved.map(file => path.basename(file)) }
   }
 
-  async evaluate(expression: string, opts: { timeoutMs?: number; session?: string } = {}): Promise<EvaluateResult> {
+  /** `expectOrigin`: run only in a document of exactly this origin; throws {@link OriginChangedError} and runs nothing otherwise. */
+  async evaluate(expression: string, opts: { timeoutMs?: number; session?: string; expectOrigin?: string } = {}): Promise<EvaluateResult> {
     const source = expression.trim()
     if (!source) throw new Error('script.evaluate requires a JavaScript expression')
     if (source.length > 20_000) throw new Error('script.evaluate expression exceeds 20,000 characters')
+    const expected = opts.expectOrigin
+    // Checked before ensureActivePage, which would open a blank page for a session that lost its own.
+    if (expected !== undefined && httpOrigin(this.pageStamp(opts.session ?? SHARED_SESSION)?.url) !== expected) throw new OriginChangedError(expected)
     const page = await this.ensureActivePage(undefined, { session: opts.session })
     const timeoutMs = Math.min(Math.max(opts.timeoutMs ?? 15_000, 1_000), 30_000)
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -1663,7 +1683,7 @@ export class BrowserService {
       const script = `(async () => {\nconst value = await (${source}\n);\nconst json = JSON.stringify(value);\nif (json === undefined) throw new Error('expression result is not JSON-serializable');\nreturn { resultJson: json.slice(0, 100000), truncated: json.length > 100000 };\n})()`
       let result: { resultJson: string; truncated: boolean }
       try {
-        result = await Promise.race([page.evaluate(script), timeout]) as { resultJson: string; truncated: boolean }
+        result = await Promise.race([expected === undefined ? page.evaluate(script) : evaluateOnOrigin(page, script, expected), timeout]) as { resultJson: string; truncated: boolean }
       } catch (error) {
         if (timedOut) throw new Error('script.evaluate timed out after ' + timeoutMs + 'ms; page JavaScript was terminated and the active page remains open')
         throw error

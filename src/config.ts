@@ -8,6 +8,7 @@ import os from 'node:os'
 import z from '@deepseek-ai/schemastery'
 import type { AuthProfileConfig } from './auth-profiles.ts'
 import type { RulePackConfig } from './rule-packs.ts'
+import { resolveAutoReview, resolveEvaluateGrants, type AutoReviewInput, type AutoReviewPolicy, type EvaluateGrant } from './auto-approval-config.ts'
 import { resolveAutomationMode, resolveToolSurface, type AutomationMode, type ToolSurface } from './freedom.ts'
 import { resolveUsagePolicy, type UsagePolicy, type UsagePolicyInput } from './usage-policy.ts'
 import { PROMPT_LIMITS } from './prompt-limits.ts'
@@ -72,6 +73,13 @@ export interface Config {
    * action (a much larger always-on context cost).
    */
   toolSurface?: ToolSurface
+  /**
+   * Operator grants: in exactly this DSH session, on exactly this origin, `script.evaluate` runs without asking.
+   * Config file only. Default: none.
+   */
+  evaluateGrants?: EvaluateGrant[]
+  /** Let a model judge a `script.evaluate` call before the user is asked; only a clear yes skips the prompt. Config file only. Off by default. */
+  autoReview?: AutoReviewInput
   /** Approval-independent traffic buffering and bounded crawl budgets. */
   usagePolicy?: UsagePolicyInput
   /** Reusable automation capture, review, activation, and retrieval policy. */
@@ -168,6 +176,10 @@ export const Config = z.object({
   opencliEnabled: z.boolean().default(true).volatile(),
   automationMode: z.string().default('standard').volatile(),
   toolSurface: z.string().default('indexed').volatile(),
+  // Not volatile, so neither the settings card nor a settings save can write them: only the profile config file can.
+  // `any`: a wrong value must not stop the plugin from loading; `resolveConfig` drops it and reports it.
+  evaluateGrants: z.any(),
+  autoReview: z.any(),
   usagePolicy: z.object({
     minDelayMs: z.number().default(750),
     maxConcurrency: z.number().default(2),
@@ -261,6 +273,8 @@ export interface ResolvedConfig {
   opencliEnabled: boolean
   automationMode: AutomationMode
   toolSurface: ToolSurface
+  evaluateGrants: EvaluateGrant[]
+  autoReview: AutoReviewPolicy
   usagePolicy: UsagePolicy
   automationAssets: AutomationAssetPolicy
   /** Live view of the `prompts` overrides: `current()` reads the configuration at call time. */
@@ -377,6 +391,9 @@ export function resolveConfig(config: Config): ResolvedConfig {
   const downloadDir = resolveDownloadDir(optional('downloadDir'))
   const downloadMax = resolveDownloadMaxBytes(optional('downloadMaxBytes'))
   warnings.push(...[downloadDir.warning, downloadMax.warning].filter((warning): warning is string => !!warning))
+  const grants = resolveEvaluateGrants(optional('evaluateGrants'))
+  const autoReview = resolveAutoReview(optional('autoReview'))
+  warnings.push(...grants.warnings, ...autoReview.warnings)
   const context = resolveContextDefaults({
     viewportMode: optional('viewportMode'),
     viewportWidth: optional('viewportWidth'),
@@ -395,6 +412,8 @@ export function resolveConfig(config: Config): ResolvedConfig {
     opencliEnabled: read('opencliEnabled', true),
     automationMode: resolveAutomationMode(optional<string>('automationMode')),
     toolSurface: resolveToolSurface(optional<string>('toolSurface')),
+    evaluateGrants: grants.grants,
+    autoReview: autoReview.policy,
     usagePolicy: resolveUsagePolicy(optional<Partial<UsagePolicyInput>>('usagePolicy')),
     automationAssets: resolveAutomationAssetPolicy(optional<Partial<AutomationAssetPolicyInput>>('automationAssets')),
     // Kept as a live reader, not a snapshot: the volatile handle is updated in place when the setting changes.

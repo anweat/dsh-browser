@@ -97,8 +97,10 @@ test('every public config field has exactly one entry in the card: a control, or
     for (const id of controls.filter(id => id !== 'properties')) assert.ok(publicFields.includes(id), `control ${id} is not a config field`)
     for (const id of notes) assert.ok(publicFields.includes(id), `note ${id} is not a config field`)
     for (const field of ['enabled', 'automationMode', 'toolSurface', 'opencliEnabled', 'browserRuntime', 'channel', 'headless', 'maxSessions', 'args', 'viewportMode', 'viewportWidth', 'viewportHeight', 'userAgent', 'locale', 'timezoneId', 'proxyServer', 'proxyBypass', 'downloadDir', 'downloadMaxBytes', 'usagePolicy', 'automationAssets', 'authProfiles', 'defaultAuthProfile', 'allowPrivateHosts', 'storageStatePath', 'prompts']) assert.ok(controls.includes(field), `${field} is a control`)
-    assert.ok(notes.includes('rulePacks'), 'rulePacks has a note')
-    assert.ok(!controls.includes('rulePacks'))
+    for (const field of ['rulePacks', 'evaluateGrants', 'autoReview']) {
+      assert.ok(notes.includes(field), `${field} has a note`)
+      assert.ok(!controls.includes(field), `${field} cannot be edited on the card`)
+    }
     assert.equal(html.includes(locale === 'zh' ? '配置文件' : 'config file'), true, 'the note says where to edit')
   }
   // Every key of the two policy objects has its own input in the card, and the raw box lists the keys the code accepts.

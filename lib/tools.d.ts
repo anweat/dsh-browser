@@ -17,10 +17,13 @@ import type { Context } from '@deepseek-ai/cordis';
 import type { ResolvedConfig } from './config.ts';
 import type { BrowserService } from './browser-service.ts';
 import type { AutomationAssetStore } from './automation-assets.ts';
+import type { AutoApproval } from './auto-approval.ts';
 export interface ToolRuntime {
     /** Whether the `dsh-browser` skill is currently registered; read at call time. */
     skillAvailable?: () => boolean;
     /** Bring the skill registration in line with the current `prompts.skill` (called at the start of each index/call). */
     refreshSkill?: () => void;
+    /** The opt-in automatic approvals, so an approved call stays bound to the origin that was checked. */
+    autoApproval?: AutoApproval;
 }
 export declare function registerTools(ctx: Context, config: ResolvedConfig, service: BrowserService, assets?: AutomationAssetStore, runtime?: ToolRuntime): void;

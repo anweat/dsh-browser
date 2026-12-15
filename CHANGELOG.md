@@ -17,6 +17,10 @@ DSH Desktop 上的升级方式见 [README 的 Desktop 安装](README.md#安装)�
 
 ## 未发布
 
+**改了什么**：
+
+- **`script.evaluate` 的两种自动放行**（[#60](https://github.com/anweat/dsh-browser/issues/60)），都默认关闭，不配置时行为不变，只能在配置文件里改。`evaluateGrants` 按“DSH 会话 id + 网站 origin”严格匹配；`autoReview` 在询问前经 DSH 的 `llm` 服务让会话正在用的模型判断网站与任务是否相关、是否必要，只有明确通过才放行。`read-only` 和审批策略 `never` 的拒绝不受影响。放行绑定到检查时的 origin，页面跳走就不执行。决定记在 `auto-approval.jsonl`，`inspect.policy` 的 `autoApproval` 显示生效项。**风险**：放行等于允许脚本以登录身份在该网站操作；`autoReview` 额外消耗模型额度，判断可能出错，并会把脚本全文和你在会话里发的消息（只去掉网址的账号、查询参数和片段）发给会话当前的模型，不会全部脱敏。用法与动作范围见 [docs/guide/automation-modes.md](docs/guide/automation-modes.md#让-scriptevaluate-少问几次默认关闭)。
+
 ## 0.3.1
 
 **摘要**：0.3.1 跟进 DSH 0.3.0 的几项新特性：声明 `engines.dsh`，文档按 0.3.0 的插件页写清设置卡片在哪，自动化资产的真实回放等耗时调用在卡片里显示进度条；另外新增不需要 DSH 宿主的 `@anweat/dsh-browser/standalone` 入口，给 MCP 服务器用。支持的宿主与 0.3.0 相同，配置键、工具和 `browser` 服务都没有变。**谁应该升级**：0.3.0 线宿主上的所有用户；不升级也没有功能损失，只是看不到进度条。**已知限制**：同 0.3.0，只在 0.3.0-rc.1 上实测，没有在 Electron Desktop 上测。

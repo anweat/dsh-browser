@@ -21,6 +21,7 @@ import type { BrowserService } from './browser-service.ts'
 import { sessionKeyFor } from './browser-service.ts'
 import { configuredBrowserActions } from './freedom.ts'
 import type { AutomationAssetStore } from './automation-assets.ts'
+import type { AutoApproval } from './auto-approval.ts'
 import { AutomationDevelopmentService } from './automation-development.ts'
 import { ACTIONS, CALL_TOOL, INDEX_TOOL, flatToolName, traitsFor } from './actions/registry.ts'
 import { expandParams } from './actions/schema.ts'
@@ -37,6 +38,8 @@ export interface ToolRuntime {
   skillAvailable?: () => boolean
   /** Bring the skill registration in line with the current `prompts.skill` (called at the start of each index/call). */
   refreshSkill?: () => void
+  /** The opt-in automatic approvals, so an approved call stays bound to the origin that was checked. */
+  autoApproval?: AutoApproval
 }
 
 function sessionId(exec: unknown): string {
@@ -103,8 +106,9 @@ export function registerTools(ctx: Context, config: ResolvedConfig, service: Bro
   // Tool descriptions are the exception: the host fixes them when the tool is registered.
   const promptsNow = (): ResolvedPrompts | undefined => config.prompts?.current()
 
+  const { autoApproval } = runtime
   const actionContext = (exec: any): ActionContext => ({
-    service, config, ...assets ? { assets } : {}, ...development ? { development } : {},
+    service, config, ...autoApproval ? { autoApproval, approvedOrigin: autoApproval.originFor(exec) } : {}, ...assets ? { assets } : {}, ...development ? { development } : {},
     session: sessionKeyFor(exec?.agent),
     sessionId: sessionId(exec),
     agent: exec?.agent,

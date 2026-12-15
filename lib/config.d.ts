@@ -5,6 +5,7 @@
 import z from '@deepseek-ai/schemastery';
 import type { AuthProfileConfig } from './auth-profiles.ts';
 import type { RulePackConfig } from './rule-packs.ts';
+import { type AutoReviewInput, type AutoReviewPolicy, type EvaluateGrant } from './auto-approval-config.ts';
 import { type AutomationMode, type ToolSurface } from './freedom.ts';
 import { type UsagePolicy, type UsagePolicyInput } from './usage-policy.ts';
 import { type PromptsSource } from './prompts.ts';
@@ -73,6 +74,13 @@ export interface Config {
      * action (a much larger always-on context cost).
      */
     toolSurface?: ToolSurface;
+    /**
+     * Operator grants: in exactly this DSH session, on exactly this origin, `script.evaluate` runs without asking.
+     * Config file only. Default: none.
+     */
+    evaluateGrants?: EvaluateGrant[];
+    /** Let a model judge a `script.evaluate` call before the user is asked; only a clear yes skips the prompt. Config file only. Off by default. */
+    autoReview?: AutoReviewInput;
     /** Approval-independent traffic buffering and bounded crawl budgets. */
     usagePolicy?: UsagePolicyInput;
     /** Reusable automation capture, review, activation, and retrieval policy. */
@@ -141,6 +149,8 @@ export interface ResolvedConfig {
     opencliEnabled: boolean;
     automationMode: AutomationMode;
     toolSurface: ToolSurface;
+    evaluateGrants: EvaluateGrant[];
+    autoReview: AutoReviewPolicy;
     usagePolicy: UsagePolicy;
     automationAssets: AutomationAssetPolicy;
     /** Live view of the `prompts` overrides: `current()` reads the configuration at call time. */

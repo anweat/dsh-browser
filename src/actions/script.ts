@@ -1,6 +1,7 @@
 /** `script` group: page JavaScript, built-in scripts, userscripts. @module dsh-browser/actions/script */
 
 import type { ActionDef } from './types.ts'
+import { OriginChangedError } from './errors.ts'
 
 export const SCRIPT_ACTIONS: ActionDef[] = [
   {
@@ -16,7 +17,13 @@ export const SCRIPT_ACTIONS: ActionDef[] = [
     errors: ['POLICY_DENIED (empty or oversized expression)'],
     examples: [{ args: { expression: 'document.title' } }],
     async execute(args, ctx) {
-      return ctx.service.evaluate(args.expression, { ...args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}, session: ctx.session })
+      const approved = ctx.approvedOrigin
+      try {
+        return await ctx.service.evaluate(args.expression, { ...args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}, session: ctx.session, ...approved ? { expectOrigin: approved.origin } : {} })
+      } catch (error) {
+        if (error instanceof OriginChangedError) approved?.blocked()
+        throw error
+      }
     },
   },
   {
