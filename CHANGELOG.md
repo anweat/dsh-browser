@@ -26,11 +26,15 @@ DSH Desktop 上的升级方式见 [README 的 Desktop 安装](README.md#安装)�
 - **`target.open` 省略 `authProfile` / `rulePack` 就沿用当前的**，与指南一致，不再重建 context。目标域名不在它的范围内时不带过去，在新 context 里打开，`contextRebuilt.note` 写明原因。带 `url` 的 `automation.run_recipe` 等在会话页面上运行的动作同样沿用。指名了不允许该域名的 profile 时，拒绝之前不再关掉当前页面。
 - **打开途中被逐出或停机**：会话还在等登录态写完、还没有页面时被 `maxSessions` 挤掉，或者插件被卸载，这次打开现在会报错并清理干净；以前会把页面挂到已移除的会话上，或者在停机之后又启动一个浏览器。同一会话同时发起的两次打开改为排队，不再各建一个 context。
 - **配方的 `goto`** 只能去登录态和规则包都允许的域名（含重定向后的落点），超出就失败（`POLICY_DENIED`）。**规则包的步骤**只在页面当前域名匹配时执行，`target.open`、`render` 等被重定向到别处时不再执行。
-- **`service.close()`** 遇到一份写失败时，仍保存其余会话并关闭浏览器，最后再抛出错误。最多等 10 秒，没存完也会报错。浏览器没有返回登录态、没存完都记入 `writeBack`（`failed`）。
+- **`service.close()`** 遇到一份写失败时，仍保存其余会话并关闭浏览器，最后再抛出错误。最多等 10 秒，没存完也会报错。浏览器没有返回登录态、没存完都记入 `writeBack`（`failed`）；插件卸载时在控制台写一行警告。
 - **错误信息**：登录态文件缺失、损坏或写不进去的报错不再带文件路径和内容。
 - **文档**：[登录态复用](docs/guide/login-and-opencli.md)补上回写规则、存了哪些存储、过期 cookie、父域 cookie 的代价、明文凭据、`defaultAuthProfile` 的作用范围；[配置参考](docs/guide/configuration.md#保存后何时生效)写明运行中改 `cordis.patch.yml` 的后果。
 
 **测试**：新增 `test/auth-state.test.ts`（合并规则）和 `test/login-state.test.ts`（真实无头浏览器 + 本机夹具 + 人造 cookie）。
+
+**`script.evaluate` 的自动放行**
+
+- **两种方式**（[#60](https://github.com/anweat/dsh-browser/issues/60)），都默认关闭，不配置时行为不变，只能在配置文件里改。`evaluateGrants` 按“DSH 会话 id + 网站 origin”严格匹配；`autoReview` 在询问前经 DSH 的 `llm` 服务让会话正在用的模型判断网站与任务是否相关、是否必要，只有明确通过才放行。`read-only` 和审批策略 `never` 的拒绝不受影响。放行绑定到检查时的 origin，页面跳走或被换掉就不执行；审查期间换上登录档案也改为询问。决定记在 `auto-approval.jsonl`，`inspect.policy` 的 `autoApproval` 显示生效项。**风险**：放行等于允许脚本以登录身份在该网站操作；`autoReview` 额外消耗模型额度，判断可能出错，并会把脚本全文和你在会话里发的消息（只去掉网址的账号、查询参数和片段）发给会话当前的模型，不会全部脱敏。用法与动作范围见 [docs/guide/automation-modes.md](docs/guide/automation-modes.md#让-scriptevaluate-少问几次默认关闭)。
 
 ## 0.3.1
 

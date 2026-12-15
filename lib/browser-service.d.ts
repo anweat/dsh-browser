@@ -687,9 +687,11 @@ export declare class BrowserService {
         timeoutMs?: number;
         session?: string;
     }): Promise<FileUploadResult>;
+    /** `expectOrigin`: run only in the page this session has now, in a document of exactly this origin; throws {@link OriginChangedError} and runs nothing otherwise. */
     evaluate(expression: string, opts?: {
         timeoutMs?: number;
         session?: string;
+        expectOrigin?: string;
     }): Promise<EvaluateResult>;
     /**
      * The pages this session holds: the one it opened plus any popup that page

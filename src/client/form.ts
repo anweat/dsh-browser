@@ -227,9 +227,10 @@ export const JSON_FIELD_SPECS: readonly SettingsFieldSpec[] = [
 /**
  * Public config fields the card has no form for, on purpose: nested records (named login states, rule packs with
  * hash-pinned scripts) that are safer to edit in the profile config file. The card names each one and says so, instead
- * of leaving it out without a word. `rulePacks` is not `.volatile()` in the Host schema, so no form could write it.
+ * of leaving it out without a word. None of them is `.volatile()` in the Host schema, so no form
+ * could write them; for `evaluateGrants` and `autoReview` (automatic approval) that is the point.
  */
-export const CONFIG_FILE_ONLY_FIELDS = ['rulePacks'] as const
+export const CONFIG_FILE_ONLY_FIELDS = ['rulePacks', 'evaluateGrants', 'autoReview'] as const
 
 /** Section fields rendered as JSON code editors rather than single inputs. */
 export const JSON_FIELDS: ReadonlySet<string> = new Set(JSON_FIELD_SPECS.map(spec => spec.field))

@@ -10,6 +10,8 @@ import http from 'node:http'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { Context } from '@deepseek-ai/cordis'
+import plugin from '../src/index.ts'
 import { BrowserService } from '../src/browser-service.ts'
 import { resolveConfig } from '../src/config.ts'
 
@@ -510,4 +512,30 @@ test('rules do not run on the site a target.open was redirected to', async t => 
   const opened = await f.open('A', `/go?to=${encodeURIComponent(f.other + '/whoami')}`, { rulePack: 'pack' })
   assert.match(opened.url, /localhost/)
   assert.deepEqual(clicks(f), [])
+})
+
+test('unloading the plugin says which profile was not saved, without a path or a cookie', async t => {
+  const f = await setup(t)
+  const root = new Context()
+  root.provide('tools' as never, { register() { return () => {} } } as never)
+  let service: BrowserService | undefined
+  root.inject(['browser'] as never, ((scope: any) => { service = scope.browser }) as never)
+  const fiber = root.plugin(plugin as never, {
+    enabled: true, headless: true, verbose: false, autoInstall: false, snapshotDir: path.join(f.dir, 'snap2'), browserDataDir: path.join(f.dir, 'data2'),
+    automationAssets: { directory: path.join(f.dir, 'automations'), persistenceMode: 'manual' },
+    authProfiles: { p: { storageStatePath: f.stateFile, allowedDomains: ['127.0.0.1'], persistState: true } },
+  } as never) as unknown as { dispose(): unknown }
+  await new Promise(resolve => setTimeout(resolve, 100))
+  await service!.open(`${f.base}/set?secretName=secretValue`, { authProfile: 'p' })
+  fs.writeFileSync(f.stateFile, '{"cookies":"broken"}')
+  const warned: string[] = []
+  const warn = console.warn
+  console.warn = (...args: unknown[]) => { warned.push(args.join(' ')) }
+  try {
+    await fiber.dispose()
+    for (let i = 0; i < 100 && !warned.length; i++) await new Promise(resolve => setTimeout(resolve, 50))
+  } finally { console.warn = warn }
+  assert.equal(warned.length, 1)
+  assert.match(warned[0]!, /login state of auth profile p was not saved/)
+  for (const secret of ['secretName', 'secretValue', f.dir]) assert.ok(!warned[0]!.includes(secret))
 })
