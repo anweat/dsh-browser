@@ -31,4 +31,5 @@ export interface ResolvedRulePack extends RulePackConfig {
 /** Whether a configured pack covers a host; false for a pack that is not configured. */
 export declare function rulePackMatches(packs: Record<string, RulePackConfig>, id: string, hostname: string): boolean;
 export declare function resolveRulePack(packs: Record<string, RulePackConfig>, id: string | undefined, targetUrl: string): ResolvedRulePack | undefined;
+/** Run a pack's steps while the page is on a host the pack matches: a redirect, or a step that navigates, ends them. */
 export declare function applyRuleSteps(page: any, pack: ResolvedRulePack | undefined): Promise<void>;

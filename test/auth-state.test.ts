@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { readStateFile, scopeState, writeBackState, type StorageCookie, type StorageState } from '../src/auth-state.ts'
+import { readStateFile, scopeState, writeBackState, writeBackStateWithRetry, type StorageCookie, type StorageState } from '../src/auth-state.ts'
 
 const DOMAINS = ['example.com']
 const NOW = Math.floor(Date.now() / 1000)
@@ -110,6 +110,119 @@ test('a damaged file is neither overwritten nor quoted', t => {
     return true
   })
   assert.equal(fs.readFileSync(f.file, 'utf8'), 'sid=made-up-secret')
+})
+
+/** Make `fs.renameSync` fail with EBUSY for the calls `fails` picks (by target name and call number, from 1). */
+function busyRename(t: TestContext, fails: (target: string, call: number) => boolean) {
+  const rename = fs.renameSync
+  let call = 0
+  t.mock.method(fs, 'renameSync', (from: string, to: string) => {
+    if (fails(path.basename(to), ++call)) throw Object.assign(new Error('EBUSY: resource busy, rename ' + to), { code: 'EBUSY' })
+    rename(from, to)
+  })
+  return () => call
+}
+
+/** A file whose login cookie the site has deleted: only the backup still has it. */
+function partlyLoggedOut(t: TestContext) {
+  const f = stateFile(t, state([cookie('sid'), cookie('stats', '1')]))
+  writeBackState(f.file, DOMAINS, state([cookie('sid'), cookie('stats', '1')]), state([cookie('stats', '1')]))
+  const read = () => [f.file, f.file + '.bak'].map(file => fs.readFileSync(file, 'utf8'))
+  assert.match(read()[1]!, /"sid"/)
+  return { ...f, read, update: [f.file, DOMAINS, state([cookie('stats', '1')]), state([cookie('stats', '2')])] as const }
+}
+
+test('when the main file cannot be replaced the backup stays what it was', t => {
+  const f = partlyLoggedOut(t)
+  const before = f.read()
+  busyRename(t, target => target === 'p.json')
+  assert.throws(() => writeBackState(...f.update), /could not be written \(EBUSY\)$/)
+  assert.deepEqual(f.read(), before)
+  assert.deepEqual(fs.readdirSync(f.dir).sort(), ['p.json', 'p.json.bak'])
+})
+
+test('the backup also survives a file that stays busy through every Windows retry', async t => {
+  const f = partlyLoggedOut(t)
+  const before = f.read()
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+  t.after(() => Object.defineProperty(process, 'platform', platform))
+  const calls = busyRename(t, target => target === 'p.json')
+  await assert.rejects(writeBackStateWithRetry(...f.update), /EBUSY/)
+  assert.ok(calls() > 1, 'it was retried')
+  assert.deepEqual(f.read(), before)
+  assert.deepEqual(fs.readdirSync(f.dir).sort(), ['p.json', 'p.json.bak'])
+})
+
+test('when the second rename (the backup) fails the main file is put back', t => {
+  const f = partlyLoggedOut(t)
+  const before = f.read()
+  busyRename(t, (_target, call) => call === 2)
+  assert.throws(() => writeBackState(...f.update), /could not be written \(EBUSY\)$/)
+  assert.deepEqual(f.read(), before)
+  assert.deepEqual(fs.readdirSync(f.dir).sort(), ['p.json', 'p.json.bak'])
+})
+
+test('when the main file cannot even be put back, its previous version is not deleted', t => {
+  const f = partlyLoggedOut(t)
+  const before = f.read()
+  busyRename(t, (_target, call) => call >= 2)
+  assert.throws(() => writeBackState(...f.update), (error: Error) => {
+    assert.match(error.message, /was replaced, but its backup could not be/)
+    assert.equal(error.message.includes(f.dir), false)
+    return true
+  })
+  assert.equal(f.read()[1], before[1], 'the old backup is still there')
+  const left = fs.readdirSync(f.dir).filter(name => name.startsWith('p.json.bak.tmp-'))
+  assert.equal(left.length, 1)
+  assert.equal(fs.readFileSync(path.join(f.dir, left[0]!), 'utf8'), before[0])
+})
+
+for (const [what, content] of Object.entries({
+  'cookies that are not a list': { cookies: { sid: 'made-up-secret' }, origins: [] },
+  'a cookie that is not an object': { cookies: ['made-up-secret'], origins: [] },
+  'a cookie without a domain': { cookies: [{ name: 'sid', value: 'made-up-secret' }], origins: [] },
+  'a cookie value that is not text': { cookies: [{ name: 'made-up-secret', value: 1, domain: 'example.com' }], origins: [] },
+  'origins that are not a list': { cookies: [], origins: 'made-up-secret' },
+  'localStorage that is not a list': { cookies: [], origins: [{ origin: 'https://example.com', localStorage: { token: 'made-up-secret' } }] },
+  'a list instead of a state': ['made-up-secret'],
+  'null': null,
+})) {
+  test(`valid JSON with the wrong structure is refused and leaves the file and its backup alone: ${what}`, t => {
+    const f = stateFile(t, content)
+    fs.writeFileSync(f.file + '.bak', 'good backup')
+    const before = fs.readFileSync(f.file, 'utf8')
+    assert.throws(() => writeBackState(f.file, DOMAINS, state([]), state([cookie('a')])), (error: Error) => {
+      assert.equal(error.message, 'does not have the structure of a storageState file')
+      return true
+    })
+    assert.equal(fs.readFileSync(f.file, 'utf8'), before)
+    assert.equal(fs.readFileSync(f.file + '.bak', 'utf8'), 'good backup')
+  })
+}
+
+test('two sessions that each drop one cookie do not empty the file between them', t => {
+  const f = stateFile(t, state([cookie('a'), cookie('b')]))
+  const baseline = state([cookie('a'), cookie('b')])
+  assert.equal(writeBackState(f.file, DOMAINS, baseline, state([cookie('b')])), 'written')
+  assert.equal(writeBackState(f.file, DOMAINS, baseline, state([cookie('a')])), 'kept')
+  assert.deepEqual(f.cookies(), ['b=v'])
+})
+
+const local = (entries: Record<string, string>) => [{ origin: 'https://example.com', localStorage: Object.entries(entries).map(([name, value]) => ({ name, value })) }]
+
+test('a wiped context still adds its new localStorage keys, but takes or blanks none the login needs', t => {
+  const f = stateFile(t, state([cookie('sid', 'rotated')], local({ token: 't', pref: '1' })))
+  const result = writeBackState(f.file, DOMAINS, state([cookie('sid', 'old')], local({ token: 't', pref: '1' })), state([], local({ token: '', added: '1' })))
+  assert.equal(result, 'kept')
+  assert.deepEqual(f.cookies(), ['sid=rotated'])
+  assert.deepEqual(readStateFile(f.file)!.origins, local({ token: 't', pref: '1', added: '1' }))
+})
+
+test('a wiped context keeps the login even when another session has added a cookie since', t => {
+  const f = stateFile(t, state([cookie('sid'), cookie('stats')]))
+  assert.equal(writeBackState(f.file, DOMAINS, state([cookie('sid')]), state([])), 'kept')
+  assert.deepEqual(f.cookies(), ['sid=v', 'stats=v'])
 })
 
 test('a parent-domain cookie needs the parent domain in the list, which then covers every subdomain', () => {

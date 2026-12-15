@@ -102,7 +102,7 @@
 
 ## RulePack 的步骤
 
-`rulePacks.<名称>.steps` 只允许有界步骤：`waitFor`（`selector`，`timeoutMs` ≤ 30000，可 `optional`）、`click`（同上）、`scroll`（`deltaY`、`repeat`、`waitMs`）、`wait`（`waitMs` 0–10000）。`initScriptPath` 指向的脚本必须是本地文件、不超过 64KB，且 `initScriptSha256` 与内容一致。RulePack 结构复杂，只在配置文件里编辑，设置卡片只列名称。
+`rulePacks.<名称>.steps` 只允许有界步骤：`waitFor`（`selector`，`timeoutMs` ≤ 30000，可 `optional`）、`click`（同上）、`scroll`（`deltaY`、`repeat`、`waitMs`）、`wait`（`waitMs` 0–10000）。步骤只在页面当前域名匹配 `matches` 时执行。`initScriptPath` 指向的脚本必须是本地文件、不超过 64KB，且 `initScriptSha256` 与内容一致。RulePack 结构复杂，只在配置文件里编辑，设置卡片只列名称。
 
 ## 保存后何时生效
 

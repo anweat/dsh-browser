@@ -19,7 +19,7 @@ export interface StorageCookie { name: string; value: string; domain: string; pa
 export interface StorageOrigin { origin: string; localStorage?: { name: string; value: string }[]; indexedDB?: unknown[]; [key: string]: unknown }
 export interface StorageState { cookies: StorageCookie[]; origins: StorageOrigin[] }
 
-/** `kept`: the context had lost every cookie, so the file that still has some was left alone. */
+/** `kept`: the context had no usable cookie left, or the merge would have left none, so the file's cookies were kept. */
 export type WriteBackOutcome = 'written' | 'unchanged' | 'kept'
 
 interface Change<T> { key: string; before?: T; after?: T }
@@ -57,8 +57,23 @@ export function readStateFile(file: string): Record<string, unknown> | undefined
   }
   let parsed: unknown
   try { parsed = JSON.parse(text) } catch { /* reported below */ }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new StateFileError('is not valid JSON')
-  return parsed as Record<string, unknown>
+  if (parsed === undefined) throw new StateFileError('is not valid JSON')
+  if (!validState(parsed)) throw new StateFileError('does not have the structure of a storageState file')
+  return parsed
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
+const listOf = (value: unknown, valid: (entry: Record<string, unknown>) => boolean): boolean =>
+  value === undefined || value === null || (Array.isArray(value) && value.every(entry => isRecord(entry) && valid(entry)))
+const optional = (value: unknown, type: 'string' | 'number'): boolean => value === undefined || typeof value === type
+
+/** Whether the parts the merge works on have the types it expects: guessing around a wrong one would write that guess over the file. */
+function validState(value: unknown): value is Record<string, unknown> {
+  return isRecord(value)
+    && listOf(value.cookies, cookie => typeof cookie.name === 'string' && typeof cookie.value === 'string' && typeof cookie.domain === 'string' && optional(cookie.path, 'string') && optional(cookie.expires, 'number'))
+    && listOf(value.origins, origin => typeof origin.origin === 'string'
+      && listOf(origin.localStorage, entry => typeof entry.name === 'string' && typeof entry.value === 'string')
+      && (origin.indexedDB === undefined || origin.indexedDB === null || Array.isArray(origin.indexedDB)))
 }
 
 export class StateFileError extends Error {
@@ -112,57 +127,92 @@ function merge<T>(current: Map<string, T>, delta: readonly Change<T>[], valueOf:
 
 /** The file's content with a delta merged in; everything the delta does not name (other domains, expired cookies, IndexedDB) is carried over. */
 export function applyDelta(file: Record<string, unknown> | undefined, delta: StateDelta): Record<string, unknown> {
-  const all = Array.isArray(file?.cookies) ? file.cookies as StorageCookie[] : []
-  const known = all.filter(cookie => typeof cookie?.domain === 'string')
-  const cookies = cookieMap(known)
+  const cookies = cookieMap((file?.cookies ?? []) as StorageCookie[])
   merge(cookies, delta.cookies, cookie => cookie.value)
-  let origins = (Array.isArray(file?.origins) ? file.origins : []) as StorageOrigin[]
+  let origins = (file?.origins ?? []) as StorageOrigin[]
   for (const change of delta.origins) {
-    const target = origins.find(origin => origin?.origin === change.origin)
+    const target = origins.find(origin => origin.origin === change.origin)
     const entries = entryMap(target)
     merge(entries, change.entries, value => value)
     const next: StorageOrigin = { ...target ?? { origin: change.origin }, localStorage: [...entries].map(([name, value]) => ({ name, value })) }
     const empty = entries.size === 0 && !next.indexedDB?.length
     origins = target ? origins.flatMap(origin => origin !== target ? [origin] : empty ? [] : [next]) : empty ? origins : [...origins, next]
   }
-  return { ...file, cookies: [...all.filter(cookie => !known.includes(cookie)), ...cookies.values()], origins }
+  return { ...file, cookies: [...cookies.values()], origins }
 }
 
-function atomicWrite(file: string, content: string): void {
-  const temporary = file + '.tmp-' + crypto.randomUUID().slice(0, 8)
+/**
+ * What is left of a delta when the file's login is to survive: no cookie change, and of localStorage only keys the file
+ * does not have yet. A logout clears or blanks localStorage along with the cookies, and half of a login is none.
+ */
+function additionsOnly(file: Record<string, unknown>, delta: StateDelta): StateDelta {
+  const origins = new Map(((file.origins ?? []) as StorageOrigin[]).map(origin => [origin.origin, entryMap(origin)]))
+  return {
+    cookies: [],
+    origins: delta.origins.map(({ origin, entries }) => ({ origin, entries: entries.filter(entry => entry.after !== undefined && !origins.get(origin)?.has(entry.key)) })).filter(change => change.entries.length > 0),
+  }
+}
+
+/**
+ * Replace the file and keep its previous content as `<file>.bak`; all or nothing. Both new files are written beside their
+ * targets first. The main file is replaced before the backup, so a file that cannot be replaced costs no backup; when
+ * then the backup cannot be, the previous content (which is what the new backup holds) is moved back.
+ */
+function replaceWithBackup(file: string, content: string, previous: string | undefined): void {
+  const stage = (target: string, text: string) => {
+    const temporary = target + '.tmp-' + crypto.randomUUID().slice(0, 8)
+    staged.push(temporary)
+    fs.writeFileSync(temporary, text, { encoding: 'utf8', mode: 0o600 })
+    return temporary
+  }
+  const staged: string[] = []
   try {
-    fs.writeFileSync(temporary, content, { encoding: 'utf8', mode: 0o600 })
-    fs.renameSync(temporary, file)
-  } catch (error) {
-    try { fs.rmSync(temporary, { force: true }) } catch { /* best effort */ }
-    throw error
+    const backup = previous === undefined ? undefined : stage(file + '.bak', previous)
+    fs.renameSync(stage(file, content), file)
+    if (backup === undefined) return
+    try { fs.renameSync(backup, file + '.bak') } catch (error) {
+      try { fs.renameSync(backup, file) } catch {
+        // The only copy of the previous content: not ours to delete.
+        staged.splice(staged.indexOf(backup), 1)
+        // No code: a retry would find the file already merged and report success.
+        throw new StateFileError(`was replaced, but its backup could not be (${(error as NodeJS.ErrnoException).code ?? 'unknown error'}): the previous version is in the .bak.tmp- file beside it`)
+      }
+      throw error
+    }
+  } finally {
+    for (const temporary of staged) try { fs.rmSync(temporary, { force: true }) } catch { /* best effort */ }
   }
 }
 
 /**
  * Merge what a closing context changed into its state file.
  *
- * The file is left alone (`kept`) when it has usable cookies for the profile's domains, the context has none left, and
- * writing would take cookies away: a context that was logged out, wiped or bounced to a login page is no reason to lose
- * the only good login. Otherwise the previous content is first saved as `<file>.bak` (one generation, same mode), then
- * the file is replaced atomically. Nothing is written when nothing changed. A file that does not exist yet is created.
+ * A good login is not given up (`kept`): when the file has usable cookies for the profile's domains and either the
+ * context has none left (it was logged out, wiped, or bounced to a login page) or the merge would leave none (two
+ * sessions each dropped a part), the file's cookies stay and only new localStorage keys are added. Otherwise all changes
+ * are merged. Nothing is written when nothing changed. A file that does not exist yet is created; one that cannot be
+ * read as a storageState is left as it is, and so is its backup.
  */
 export function writeBackState(file: string, domains: readonly string[], baseline: StorageState, current: StorageState): WriteBackOutcome {
   const existing = readStateFile(file)
   const now = Date.now()
-  const delta = computeDelta(baseline, current, now)
-  if (delta.cookies.length > 0 && live(current.cookies, now) === 0 && live(scopeState(existing, domains).cookies, now) > 0) return 'kept'
-  if (existing && delta.cookies.length === 0 && delta.origins.length === 0) return 'unchanged'
-  const merged = applyDelta(existing, delta)
-  if (existing && JSON.stringify(merged) === JSON.stringify(applyDelta(existing, { cookies: [], origins: [] }))) return 'unchanged'
+  const usable = (state: Record<string, unknown> | undefined) => live(scopeState(state, domains).cookies, now) > 0
+  let delta = computeDelta(baseline, current, now)
+  let merged = applyDelta(existing, delta)
+  const keep = existing !== undefined && delta.cookies.length > 0 && usable(existing) && (live(current.cookies, now) === 0 || !usable(merged))
+  if (keep) {
+    delta = additionsOnly(existing, delta)
+    merged = applyDelta(existing, delta)
+  }
+  if (existing && JSON.stringify(merged) === JSON.stringify(applyDelta(existing, { cookies: [], origins: [] }))) return keep ? 'kept' : 'unchanged'
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true })
-    if (existing) atomicWrite(file + '.bak', fs.readFileSync(file, 'utf8'))
-    atomicWrite(file, JSON.stringify(merged, null, 2))
+    replaceWithBackup(file, JSON.stringify(merged, null, 2), existing && fs.readFileSync(file, 'utf8'))
   } catch (error) {
+    if (error instanceof StateFileError) throw error
     throw new StateFileError('could not be written', (error as NodeJS.ErrnoException).code ?? 'unknown error')
   }
-  return 'written'
+  return keep ? 'kept' : 'written'
 }
 
 /** Windows refuses to replace a file another program has open (a virus scanner, a sync tool); that usually passes quickly. */

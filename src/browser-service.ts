@@ -54,6 +54,20 @@ const DEFAULT_MAX_SESSIONS = 8
 
 /** How long opening a profile waits for a closing session that is still saving the same login state. */
 const WRITE_BACK_WAIT_MS = 5_000
+/** How long `close()` waits for login states being saved and pages being opened before it closes the browser anyway. */
+const SHUTDOWN_WAIT_MS = 10_000
+
+/** Wait for all promises to settle, at most `ms`. Never rejects; false when the time ran out. */
+async function settleWithin(promises: readonly Promise<unknown>[], ms: number): Promise<boolean> {
+  if (!promises.length) return true
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const settled = await Promise.race([
+    Promise.allSettled(promises).then(() => true),
+    new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), ms) }),
+  ])
+  clearTimeout(timer)
+  return settled
+}
 
 export interface RenderRule {
   hostname: string
@@ -444,6 +458,10 @@ interface SessionState {
   capturedRequests: BrowserRequestRecord[]
   /** Monotonic tick of last use, for least-recently-used eviction. */
   lastUsed: number
+  /** Why the service gave this bucket up (evicted, shut down). It is no longer in the session map and must not get a page again. */
+  ended?: string
+  /** The page creation running on this bucket; the next one waits for it. Never rejects. */
+  opening?: Promise<void>
 }
 
 /** One tracked page of a session. */
@@ -451,6 +469,24 @@ interface SessionPage {
   id: string
   page: any
   generation: number
+}
+
+interface EnsurePageOptions { authProfile?: string; rulePack?: string; session?: string; context?: ContextOptions; hosts?: readonly string[] }
+
+interface EnsuredPage {
+  /** The bucket the page belongs to. */
+  state: SessionState
+  page: any
+  rebuilt?: string[]
+  dropped?: string[]
+}
+
+/** Hosts of a recipe's goto steps. */
+function gotoHosts(steps: readonly AnyRecipeStep[]): string[] {
+  return steps.flatMap(step => {
+    if (step?.type !== 'goto' || typeof step.url !== 'string') return []
+    try { return [new URL(step.url).hostname] } catch { return [] }
+  })
 }
 
 function newSessionState(): SessionState {
@@ -524,8 +560,15 @@ export class BrowserService {
   private opencliCatalogCache?: OpencliCatalogItem[]
   /** What a `persistState` context loaded, to tell at close what it changed (see auth-state.ts). */
   private readonly baselines = new WeakMap<object, StorageState>()
-  /** Interactive contexts being closed whose login state is not saved yet, with the state file they write. */
-  private readonly closing = new Map<Promise<void>, string>()
+  /** `persistState` contexts being closed whose login state is not saved yet, with the profile and the state file they write. */
+  private readonly closing = new Map<Promise<void>, { profile: string; file: string }>()
+  /** Page creations in progress, those of evicted sessions included; `close()` waits for them. */
+  private readonly openings = new Set<Promise<void>>()
+  /** Counts shutdowns: work that began before one must not launch a browser or open a context after it. */
+  private epoch = 0
+  private stopping = false
+  private shutdown?: Promise<void>
+  private readonly shutdownWaitMs: number = SHUTDOWN_WAIT_MS
   /** Last save per auth profile id, for `runtime.status`. */
   private readonly lastWriteBack = new Map<string, { outcome: WriteBackOutcome | 'failed'; at: string; reason?: string }>()
   /** Per-session exploration journals (see src/journal.ts). Released with the session, never written to disk. */
@@ -760,6 +803,7 @@ export class BrowserService {
       }
       if (victim === undefined) return
       const state = this.sessions.get(victim)
+      if (state) state.ended = 'other sessions needed its place (maxSessions)'
       this.sessions.delete(victim)
       this.journals.delete(victim)
       if (state) await this.closePage(state).catch(() => {})
@@ -768,8 +812,18 @@ export class BrowserService {
 
   /** Drop all per-session state after a browser-level failure. */
   private clearActiveState(): void {
-    this.sessions.clear()
-    this.journals.clear()
+    // A session whose page is being created keeps its bucket: that creation goes on in the next browser, or fails by itself.
+    for (const [key, state] of [...this.sessions]) if (!state.opening) this.sessions.delete(key)
+    for (const key of [...this.journals.keys()]) if (!this.sessions.has(key)) this.journals.delete(key)
+  }
+
+  private closedError(): Error {
+    return new Error('dsh-browser: the browser service has been closed')
+  }
+
+  /** Throws when the service gave the bucket up while its page was being created. */
+  private assertOwned(state: SessionState): void {
+    if (state.ended) throw new Error(`dsh-browser: this session has been closed while its page was being opened: ${state.ended}. Nothing was opened; open the page again.`)
   }
 
   private handleBrowserDisconnected(browser: any): void {
@@ -791,6 +845,7 @@ export class BrowserService {
 
   private async ensure(): Promise<any> {
     this.assertEnabled()
+    if (this.stopping) throw this.closedError()
     if (this.browserConnected()) return this.browser
     if (this.browser) this.handleBrowserDisconnected(this.browser)
     if (!this.launching) {
@@ -805,15 +860,24 @@ export class BrowserService {
         if (args.length > 0) {
           launchOptions.args = args
         }
+        const epoch = this.epoch
+        const launch = async () => {
+          if (this.epoch !== epoch) throw this.closedError()
+          const browser = await pw.chromium.launch(launchOptions)
+          if (this.epoch === epoch) return this.trackBrowser(browser)
+          // The service was closed while the browser started: nobody is left to close it.
+          await browser.close().catch(() => {})
+          throw this.closedError()
+        }
         try {
-          return this.trackBrowser(await pw.chromium.launch(launchOptions))
+          return await launch()
         } catch (error) {
           const msg = String(error)
           if (/Executable doesn't exist|playwright install|not found|distribution .* is not found/i.test(msg)) {
             // Only the default Playwright Chromium can be downloaded; a configured channel / executablePath is the user's own choice.
             if (this.config.autoInstall && plan.source === 'playwright-chromium') {
               await this.installChromium()
-              return this.trackBrowser(await pw.chromium.launch(launchOptions))
+              return await launch()
             }
             throw new Error('dsh-browser: ' + this.launchFailure(plan, msg))
           } else {
@@ -900,15 +964,27 @@ export class BrowserService {
   /**
    * A context with the login state and rule pack the options resolve to. Without a `url` (a page opened blank) there is
    * no host to check the profile against: its state is loaded all the same, still cut to its domains, and the first
-   * navigation through the service checks the host.
+   * navigation through the service checks the host. `check` throws when the caller no longer wants the context; it runs
+   * after every wait, and a context that exists by then is closed.
    */
-  private async transientContext(url: string | undefined, opts: { authProfile?: string; rulePack?: string; anonymous?: boolean; context?: ContextOptions; interactive?: boolean } = {}): Promise<{ context: any; profile?: ResolvedAuthProfile; rulePack?: ResolvedRulePack; contextOptions: ContextOptions }> {
+  private async transientContext(url: string | undefined, opts: { authProfile?: string; rulePack?: string; anonymous?: boolean; context?: ContextOptions; interactive?: boolean; check?: () => void } = {}): Promise<{ context: any; profile?: ResolvedAuthProfile; rulePack?: ResolvedRulePack; contextOptions: ContextOptions }> {
     if (url !== undefined && !['http:', 'https:'].includes(new URL(url).protocol)) throw new Error('browser navigation requires an HTTP(S) URL')
+    const epoch = this.epoch
+    const check = () => {
+      if (this.stopping || this.epoch !== epoch) throw this.closedError()
+      opts.check?.()
+    }
+    check()
     this.refreshPolicy()
     const profileId = opts.anonymous ? undefined : (opts.authProfile ?? this.config.defaultAuthProfile)
-    const profile = profileId ? this.authProfiles.resolve(profileId, url) : undefined
+    let profile = profileId ? this.authProfiles.resolve(profileId, url) : undefined
     const rulePack = url === undefined ? undefined : resolveRulePack(this.config.rulePacks, opts.rulePack, url)
-    if (profile?.persistState) await this.closingSettled(profile.storageStatePath)
+    if (profile?.persistState && await this.closingSettled(profile.storageStatePath)) {
+      check()
+      // The policy may have changed during the wait.
+      this.refreshPolicy()
+      profile = this.authProfiles.resolve(profile.id, url)
+    }
     const stateOptions = profile
       ? storageStateOptions(profile.storageStatePath, `auth profile ${profile.id}`, profile.persistState)
       : (!opts.anonymous ? storageStateOptions(this.config.storageStatePath, 'global') : {})
@@ -925,6 +1001,7 @@ export class BrowserService {
     let context: any
     for (let attempt = 0; attempt < 2; attempt++) {
       const browser = await this.ensure()
+      check()
       try {
         context = await browser.newContext(contextOptions)
         break
@@ -935,12 +1012,14 @@ export class BrowserService {
     }
     if (!context) throw new Error('dsh-browser: browser context could not be created after reconnecting')
     try {
+      check()
       if (rulePack?.initScriptPath) await context.addInitScript({ path: rulePack.initScriptPath })
       if (profile?.persistState) {
         // The cookies as the browser took them: it drops expired ones and adjusts others, which is no change of ours.
         const cookies = await context.cookies()
         this.baselines.set(context, scopeState({ cookies, origins: scopedState?.origins }, profile.allowedDomains))
       }
+      check()
     } catch (error) {
       await context.close().catch(() => {})
       throw error
@@ -952,49 +1031,57 @@ export class BrowserService {
    * Save the login state of a `persistState` context (only what it changed, merged into the file: see auth-state.ts) and
    * close it. A failed save is thrown, so it is never reported as success, and leaves the previous file as it was.
    */
-  private async persistAndClose(session: { context: any; profile?: ResolvedAuthProfile }): Promise<void> {
-    const { context, profile } = session
+  private persistAndClose(session: { context: any; profile?: ResolvedAuthProfile }): Promise<void> {
+    const done = this.persistAndCloseNow(session)
+    this.trackClosing(session.profile, done)
+    return done
+  }
+
+  private async persistAndCloseNow({ context, profile }: { context: any; profile?: ResolvedAuthProfile }): Promise<void> {
     try {
       if (!profile?.persistState) return
       let state: StorageState
       try {
         state = await context.storageState()
       } catch (error) {
-        // A crashed browser cannot provide state. Filesystem failures below
-        // still propagate so failed persistence is never reported as success.
-        if (/target page, context or browser has been closed|browser has been closed|browser disconnected/i.test(String(error))) return
-        throw error
+        // A crashed browser cannot provide state. That must not stop the session from opening again, so it is only recorded;
+        // a shutdown reports it too.
+        const closed = /target page, context or browser has been closed|browser has been closed|browser disconnected/i.test(String(error))
+        const failure = this.saveFailed(profile.id, closed ? 'the browser had closed before its state was read' : 'the browser did not return its state')
+        if (closed && !this.stopping) return
+        throw failure
       }
-      const at = new Date().toISOString()
       try {
         const domains = profile.allowedDomains
         const outcome = await writeBackStateWithRetry(profile.storageStatePath, domains, this.baselines.get(context) ?? { cookies: [], origins: [] }, scopeState(state, domains))
-        this.lastWriteBack.set(profile.id, { outcome, at })
+        this.lastWriteBack.set(profile.id, { outcome, at: new Date().toISOString() })
       } catch (error) {
-        const reason = error instanceof StateFileError ? error.message : 'unexpected error'
-        this.lastWriteBack.set(profile.id, { outcome: 'failed', at, reason })
-        throw new Error(`dsh-browser: the login state of auth profile ${profile.id} was not saved: the state file ${reason}; its previous content is unchanged`)
+        throw this.saveFailed(profile.id, error instanceof StateFileError ? 'the state file ' + error.message : 'unexpected error')
       }
     } finally {
       await context.close().catch(() => {})
     }
   }
 
+  /** Record a login state that was not saved. `reason` is ours: never a browser or file system message, which may hold paths or values. */
+  private saveFailed(profileId: string, reason: string): Error {
+    this.lastWriteBack.set(profileId, { outcome: 'failed', at: new Date().toISOString(), reason })
+    return new Error(`dsh-browser: the login state of auth profile ${profileId} was not saved: ${reason}`)
+  }
+
   /** Remember a close whose login state is being saved, until it has settled. */
   private trackClosing(profile: ResolvedAuthProfile | undefined, done: Promise<void>): void {
     if (!profile?.persistState) return
-    this.closing.set(done, path.resolve(profile.storageStatePath))
+    this.closing.set(done, { profile: profile.id, file: path.resolve(profile.storageStatePath) })
     const forget = () => { this.closing.delete(done) }
     done.then(forget, forget)
   }
 
-  /** Wait (bounded) for closing contexts to save their login state: those of one state file, or all of them. Never rejects. */
-  private async closingSettled(file?: string): Promise<void> {
-    const pending = [...this.closing].filter(([, target]) => file === undefined || target === path.resolve(file)).map(([done]) => done)
-    if (!pending.length) return
-    let timer: ReturnType<typeof setTimeout> | undefined
-    await Promise.race([Promise.allSettled(pending), new Promise(resolve => { timer = setTimeout(resolve, WRITE_BACK_WAIT_MS) })])
-    clearTimeout(timer)
+  /** Wait (bounded) for closing contexts to save their login state to one file. Says whether there was anything to wait for. */
+  private async closingSettled(file: string): Promise<boolean> {
+    const pending = [...this.closing].filter(([, target]) => target.file === path.resolve(file)).map(([done]) => done)
+    await settleWithin(pending, WRITE_BACK_WAIT_MS)
+    return pending.length > 0
   }
 
   // ── render / snapshot / searchResults (web-search-pro contract) ──────────
@@ -1324,20 +1411,42 @@ export class BrowserService {
    *
    * `authProfile` and `rulePack` follow the same rule, within their domains: left out, a live context keeps its own. When
    * the one in use does not cover `targetUrl` it is left behind (`dropped` says so): the page opens in a new context
-   * that resolves like a first open, so a login state never reaches a host outside its `allowedDomains`.
+   * that resolves like a first open, so a login state never reaches a host outside its `allowedDomains`. `hosts` are
+   * further hosts the caller is going to visit (a recipe's goto steps): what is carried over must cover them too.
+   *
+   * One creation runs at a time per session. A session that is evicted, or a service that is closed, meanwhile makes it
+   * throw; use the returned `state`, not a new lookup, which could be another bucket.
    */
-  private async ensurePage(targetUrl?: string, opts: { authProfile?: string; rulePack?: string; session?: string; context?: ContextOptions } = {}): Promise<{ page: any; rebuilt?: string[]; dropped?: string[] }> {
+  private async ensurePage(targetUrl?: string, opts: EnsurePageOptions = {}): Promise<EnsuredPage> {
     if (targetUrl && !['http:', 'https:'].includes(new URL(targetUrl).protocol)) throw new Error('browser navigation requires an HTTP(S) URL')
-    this.refreshPolicy()
+    if (this.stopping) throw this.closedError()
     const state = this.state(opts.session)
-    if (state.page && (state.page.isClosed() || !this.browserConnected())) await this.closePage(state)
+    const previous = state.opening
+    const run = previous ? previous.then(() => this.ensurePageIn(state, targetUrl, opts)) : this.ensurePageIn(state, targetUrl, opts)
+    const settled = run.then(() => {}, () => {})
+    state.opening = settled
+    this.openings.add(settled)
+    void settled.then(() => {
+      this.openings.delete(settled)
+      if (state.opening === settled) state.opening = undefined
+    })
+    return run
+  }
+
+  private async ensurePageIn(state: SessionState, targetUrl: string | undefined, opts: EnsurePageOptions): Promise<EnsuredPage> {
+    this.assertOwned(state)
+    this.refreshPolicy()
+    if (state.page && (state.page.isClosed() || !this.browserConnected())) {
+      await this.closePage(state)
+      this.assertOwned(state)
+    }
     let rebuilt: string[] | undefined
     const dropped: string[] = []
     let profileId = opts.authProfile ?? this.config.defaultAuthProfile
     let rulePackId = opts.rulePack
     let wanted = effectiveContextOptions(this.config.contextDefaults, opts.context)
     if (state.page && !state.page.isClosed()) {
-      if (!targetUrl) return { page: state.page }
+      if (!targetUrl) return { state, page: state.page }
       const applied = state.contextOptions ?? this.config.contextDefaults
       wanted = { ...applied, ...opts.context }
       // The login state a context holds was cut to the profile's domains when the context was created. A policy
@@ -1347,14 +1456,17 @@ export class BrowserService {
       const scopeChanged = !!state.profile && !!liveProfile
         && (liveProfile.storageStatePath !== state.profile.storageStatePath
           || [...liveProfile.allowedDomains ?? []].sort().join('\n') !== [...state.profile.allowedDomains ?? []].sort().join('\n'))
-      const host = new URL(targetUrl).hostname
+      const hosts = [new URL(targetUrl).hostname, ...opts.hosts ?? []]
       if (opts.authProfile === undefined) {
-        if (!state.profile || (liveProfile && hostAllowed(host, liveProfile.allowedDomains ?? []))) profileId = state.profile?.id
-        else if (liveProfile) dropped.push(`auth profile ${state.profile.id} is not allowed for ${host}`)
+        const outside = liveProfile && hosts.find(host => !hostAllowed(host, liveProfile.allowedDomains ?? []))
+        if (!state.profile || (liveProfile && outside === undefined)) profileId = state.profile?.id
+        else if (outside !== undefined) dropped.push(`auth profile ${state.profile.id} is not allowed for ${outside}`)
       }
       if (opts.rulePack === undefined && state.rulePack) {
-        if (rulePackMatches(this.config.rulePacks, state.rulePack.id, host)) rulePackId = state.rulePack.id
-        else dropped.push(`rule pack ${state.rulePack.id} is not allowed for ${host}`)
+        const { id } = state.rulePack
+        const outside = hosts.find(host => !rulePackMatches(this.config.rulePacks, id, host))
+        if (outside === undefined) rulePackId = id
+        else dropped.push(`rule pack ${id} is not allowed for ${outside}`)
       }
       // Resolved before anything is closed: a profile or pack that cannot be used here must not cost the session its page.
       if (profileId) this.authProfiles.resolve(profileId, targetUrl)
@@ -1362,7 +1474,7 @@ export class BrowserService {
       const sameProfile = (profileId || undefined) === state.profile?.id
       const sameRulePack = (rulePackId || undefined) === state.rulePack?.id
       const changedOptions = differingContextOptions(applied, wanted)
-      if (sameProfile && sameRulePack && !scopeChanged && changedOptions.length === 0) return { page: state.page }
+      if (sameProfile && sameRulePack && !scopeChanged && changedOptions.length === 0) return { state, page: state.page }
       rebuilt = [
         ...changedOptions,
         ...sameProfile ? [] : ['authProfile'],
@@ -1370,18 +1482,36 @@ export class BrowserService {
         ...sameRulePack ? [] : ['rulePack'],
       ]
       await this.closePage(state)
+      this.assertOwned(state)
     }
+    const check = () => this.assertOwned(state)
     // An empty id says "none" to transientContext, where leaving it out would mean the default profile.
-    const session = await this.transientContext(targetUrl, { authProfile: profileId ?? '', ...rulePackId ? { rulePack: rulePackId } : {}, context: wanted, interactive: true })
-    state.context = session.context
-    state.profile = session.profile
-    state.rulePack = session.rulePack
-    state.contextOptions = session.contextOptions
+    const created = await this.transientContext(targetUrl, { authProfile: profileId ?? '', ...rulePackId ? { rulePack: rulePackId } : {}, context: wanted, interactive: true, check })
+    // Until here the context is this call's to close; once it is in the bucket, whoever ends the session closes (and saves) it.
+    const { context } = created
+    try { check() } catch (error) {
+      await context.close().catch(() => {})
+      throw error
+    }
+    state.context = context
+    state.profile = created.profile
+    state.rulePack = created.rulePack
+    state.contextOptions = created.contextOptions
     // A popup (window.open, target=_blank) joins this session's page list; it never takes over the active page by itself.
-    state.context.on('page', (opened: any) => { if (state.context) this.trackPage(state, opened) })
-    state.page = await state.context.newPage()
-    this.trackPage(state, state.page)
-    return { page: state.page, ...rebuilt ? { rebuilt } : {}, ...dropped.length ? { dropped } : {} }
+    context.on('page', (opened: any) => { if (state.context === context) this.trackPage(state, opened) })
+    let page: any
+    try { page = await context.newPage() } catch (error) {
+      if (state.context === context) await this.closePage(state).catch(() => {})
+      check()
+      throw error
+    }
+    if (state.context !== context) {
+      check()
+      throw new Error('dsh-browser: this session has been closed while its page was being opened; open the page again.')
+    }
+    state.page = page
+    this.trackPage(state, page)
+    return { state, page, ...rebuilt ? { rebuilt } : {}, ...dropped.length ? { dropped } : {} }
   }
 
   /**
@@ -1413,9 +1543,7 @@ export class BrowserService {
       state.rulePack = undefined
       state.contextOptions = undefined
       if (!context) return
-      const done = this.persistAndClose({ context, ...profile ? { profile } : {} })
-      this.trackClosing(profile, done)
-      done.catch(() => {})
+      void this.persistAndClose({ context, ...profile ? { profile } : {} }).catch(() => {})
     }
     page.on('close', gone)
     page.on('crash', gone)
@@ -1552,8 +1680,7 @@ export class BrowserService {
   async open(url: string, opts: { waitMs?: number; authProfile?: string; rulePack?: string; capture?: readonly ('console' | 'network')[]; session?: string } & CallContextInput = {}): Promise<InteractiveState> {
     // Checked before anything is created or closed: a bad option must not cost the session its page.
     const wanted = resolveCallOptions(opts)
-    const { page, rebuilt, dropped } = await this.ensurePage(url, { ...opts, context: wanted })
-    const state = this.state(opts.session)
+    const { state, page, rebuilt, dropped } = await this.ensurePage(url, { ...opts, context: wanted })
     this.resetCapture(state, opts.capture)
     page.setDefaultTimeout(30_000)
     await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: 30_000 })
@@ -1936,13 +2063,13 @@ export class BrowserService {
     const maxBytes = this.config.downloadMaxBytes
     const dir = this.config.downloadDir
     this.refreshPolicy()
-    const state = this.state(opts.session)
-    if (state.page && (state.page.isClosed() || !this.browserConnected())) await this.closePage(state)
-    if (state.page && !state.page.isClosed()) {
+    if (this.stopping) throw this.closedError()
+    let state = this.state(opts.session)
+    if (state.page && !state.page.isClosed() && this.browserConnected()) {
       // The session's login state may only be sent where its auth profile is allowed to go; open() applies the same rule.
       if (state.profile) this.authProfiles.resolve(state.profile.id, url)
     } else {
-      await this.ensureActivePage(url, { session: opts.session })
+      state = (await this.ensurePage(url, { session: opts.session })).state
     }
     const context = state.context
     if (!context) throw new Error('dsh-browser: no browser context is available for the download')
@@ -2107,8 +2234,8 @@ export class BrowserService {
     if (opts.isolated) return this.isolatedRecipe(steps, opts)
     const existing = this.peek(opts.session)?.page
     if (!opts.url && (!existing || existing.isClosed())) throw new Error('browser recipe requires url or an active target.open page')
-    const page = await this.ensureActivePage(opts.url, opts)
-    return this.runRecipeOn(page, this.state(opts.session), steps, opts)
+    const { state, page } = await this.ensurePage(opts.url, { ...opts, hosts: gotoHosts(steps) })
+    return this.runRecipeOn(page, state, steps, opts)
   }
 
   /** A recipe in its own context: nothing of the caller's session (page, cookies, storage, journal) is shared or changed. */
@@ -2127,6 +2254,14 @@ export class BrowserService {
     } finally {
       await this.closePage(state).catch(() => {})
     }
+  }
+
+  /** Throws when the login state or the rule pack of a session's context may not be used on a URL. */
+  private assertContextCovers(state: SessionState, url: string): void {
+    this.refreshPolicy()
+    if (state.profile) this.authProfiles.resolve(state.profile.id, url)
+    const { hostname } = new URL(url)
+    if (state.rulePack && !rulePackMatches(this.config.rulePacks, state.rulePack.id, hostname)) throw new Error(`rule pack ${state.rulePack.id} is not allowed for ${hostname}`)
   }
 
   private async runRecipeOn(page: any, state: SessionState, steps: readonly AnyRecipeStep[], opts: Parameters<BrowserService['recipe']>[1] & object): Promise<RecipeServiceResult> {
@@ -2148,8 +2283,12 @@ export class BrowserService {
         ...opts.allowedDomains ? { allowedDomains: opts.allowedDomains } : {},
         ...opts.gotoSameOrigin && startOrigin && startOrigin !== 'null' ? { sameOrigin: startOrigin } : {},
         // Same navigation path as target.open: usage governor, settle, rule steps.
+        // The context keeps its login state and rule pack for the whole recipe, so goto stays where both are allowed:
+        // refused before anything is requested, and again for the host a redirect landed on, before its rules run.
         goto: async (target: string) => {
+          this.assertContextCovers(state, target)
           await this.navigate(page, target, { waitUntil: 'domcontentloaded', timeout: 30_000 }, opts.signal)
+          this.assertContextCovers(state, page.url())
           await page.waitForLoadState('networkidle', { timeout: 8_000 }).catch(() => {})
           await applyRuleSteps(page, state.rulePack)
         },
@@ -2181,6 +2320,7 @@ export class BrowserService {
     session.contextOptions = undefined
     session.capturedConsole = []
     session.capturedRequests = []
+    // Tracked from here, not from the save itself: a reopen must also wait for the page to close first.
     const done = (async () => {
       if (page) await page.close().catch(() => {})
       if (context) await this.persistAndClose({ context, ...profile ? { profile } : {} })
@@ -2278,19 +2418,36 @@ export class BrowserService {
     }
   }
 
-  async close(): Promise<void> {
-    // Process teardown (fiber dispose): every session's page and context goes,
-    // because the browser process itself is going away.
-    // One login state that cannot be saved must not keep the others unsaved or the browser running.
+  /**
+   * Close every session (saving `persistState` logins) and the browser. Work that is still being set up is cancelled.
+   * Rejects when a login state was not saved, after everything has been closed. The service can be used again afterwards.
+   */
+  close(): Promise<void> {
+    return this.shutdown ??= this.shutDown().finally(() => { this.shutdown = undefined })
+  }
+
+  private async shutDown(): Promise<void> {
+    this.stopping = true
+    this.epoch++
     let failure: unknown
-    for (const state of [...this.sessions.values()]) await this.closePage(state).catch(error => { failure ??= error })
-    await this.closingSettled()
-    this.sessions.clear()
-    this.journals.clear()
-    const b = this.browser
-    this.browser = undefined
-    this.launching = undefined
-    if (b) { try { await b.close() } catch { /* already closed */ } }
+    const failed = (error: unknown) => { failure ??= error }
+    try {
+      const states = [...this.sessions.values()]
+      this.sessions.clear()
+      this.journals.clear()
+      for (const state of states) state.ended = 'the browser service was closed'
+      const closes = states.map(state => this.closePage(state).catch(failed))
+      // Saves that were already running (an evicted session's) count as well.
+      const saves = [...this.closing.keys()].map(done => done.catch(failed))
+      await settleWithin([...closes, ...saves, ...this.openings, ...this.launching ? [this.launching] : []], this.shutdownWaitMs)
+      for (const { profile } of this.closing.values()) failed(this.saveFailed(profile, 'the browser was closed before its state was read'))
+      const b = this.browser
+      this.browser = undefined
+      this.launching = undefined
+      if (b) { try { await b.close() } catch { /* already closed */ } }
+    } finally {
+      this.stopping = false
+    }
     if (failure) throw failure
   }
 }

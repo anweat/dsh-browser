@@ -31,7 +31,7 @@ export interface StorageState {
     cookies: StorageCookie[];
     origins: StorageOrigin[];
 }
-/** `kept`: the context had lost every cookie, so the file that still has some was left alone. */
+/** `kept`: the context had no usable cookie left, or the merge would have left none, so the file's cookies were kept. */
 export type WriteBackOutcome = 'written' | 'unchanged' | 'kept';
 interface Change<T> {
     key: string;
@@ -67,10 +67,11 @@ export declare function applyDelta(file: Record<string, unknown> | undefined, de
 /**
  * Merge what a closing context changed into its state file.
  *
- * The file is left alone (`kept`) when it has usable cookies for the profile's domains, the context has none left, and
- * writing would take cookies away: a context that was logged out, wiped or bounced to a login page is no reason to lose
- * the only good login. Otherwise the previous content is first saved as `<file>.bak` (one generation, same mode), then
- * the file is replaced atomically. Nothing is written when nothing changed. A file that does not exist yet is created.
+ * A good login is not given up (`kept`): when the file has usable cookies for the profile's domains and either the
+ * context has none left (it was logged out, wiped, or bounced to a login page) or the merge would leave none (two
+ * sessions each dropped a part), the file's cookies stay and only new localStorage keys are added. Otherwise all changes
+ * are merged. Nothing is written when nothing changed. A file that does not exist yet is created; one that cannot be
+ * read as a storageState is left as it is, and so is its backup.
  */
 export declare function writeBackState(file: string, domains: readonly string[], baseline: StorageState, current: StorageState): WriteBackOutcome;
 /** {@link writeBackState}, retried for up to two seconds on Windows while the file is busy. Each try merges into the file as it is then. */

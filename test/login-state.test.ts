@@ -31,8 +31,9 @@ async function setup(t: TestContext, overrides: Record<string, unknown> = {}, in
     seen.push({ host: String(req.headers.host).split(':')[0]!, path: url.pathname, cookies: String(req.headers.cookie ?? '').split('; ').filter(Boolean).sort() })
     if (url.pathname === '/set') res.setHeader('set-cookie', [...url.searchParams].map(([name, value]) => `${name}=${value}; Path=/; HttpOnly; Max-Age=600000`))
     if (url.pathname === '/drop') res.setHeader('set-cookie', [...url.searchParams.keys()].map(name => `${name}=; Path=/; Max-Age=0`))
+    if (url.pathname === '/go') { res.writeHead(302, { location: url.searchParams.get('to')! }); res.end(); return }
     res.setHeader('content-type', 'text/html')
-    res.end('<title>fixture</title><p>fixture</p>')
+    res.end('<title>fixture</title><p>fixture</p><button id="rule" onclick="fetch(\'/clicked\')">rule</button>')
   })
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
   const port = (server.address() as { port: number }).port
@@ -294,4 +295,219 @@ test('a state file that is not valid JSON is reported without its content or pat
     assert.doesNotMatch(String(error.stack), /made-up-secret|p\.json/)
     return true
   })
+})
+
+/** Hold a method back until `release()`; `reached` resolves when it is called. */
+function gate(target: any, method: string) {
+  const original = target[method].bind(target)
+  let release!: () => void
+  let arrived!: () => void
+  const open = new Promise<void>(resolve => { release = resolve })
+  const reached = new Promise<void>(resolve => { arrived = resolve })
+  target[method] = async (...args: unknown[]) => { arrived(); await open; return original(...args) }
+  return { release, reached }
+}
+const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+
+test('a session evicted while it waits to open fails clearly and leaves nothing behind', async t => {
+  const f = await setup(t, { maxSessions: 1 })
+  await f.open('A', '/set?a=1')
+  const saving = gate(f.context('A'), 'storageState')
+  const refused = assert.rejects(f.open('B', '/set?b=1'), /session has been closed while its page was being opened.*maxSessions/)
+  await saving.reached
+  await f.open('C', '/whoami', {}) // evicts B, which has no context yet
+  saving.release()
+  await refused
+  assert.deepEqual([...(f.service as any).sessions.keys()], ['C'])
+  assert.equal((f.service as any).browser.contexts().length, 1, 'only the session that is open has a context')
+  assert.equal(f.seen.filter(request => request.path === '/set').length, 1, 'B requested nothing')
+  assert.deepEqual(f.saved(), ['a=1', 'init=v'])
+  await f.open('B', '/set?b=1')
+  await f.close('B')
+  assert.deepEqual(f.saved(), ['a=1', 'b=1', 'init=v'])
+})
+
+test('a session evicted while its page is being created is closed once and reported', async t => {
+  const f = await setup(t, { maxSessions: 1 })
+  await f.open('A', '/whoami', {})
+  const browser = (f.service as any).browser
+  const newContext = browser.newContext.bind(browser)
+  let creating!: ReturnType<typeof gate>
+  let closes = 0
+  const made = new Promise<void>(resolve => {
+    browser.newContext = async (...args: unknown[]) => {
+      const context = await newContext(...args)
+      browser.newContext = newContext
+      creating = gate(context, 'newPage')
+      const close = context.close.bind(context)
+      context.close = (...rest: unknown[]) => { closes++; return close(...rest) }
+      resolve()
+      return context
+    }
+  })
+  const refused = assert.rejects(f.open('B', '/whoami'), /session has been closed while its page was being opened/)
+  await made
+  await creating.reached
+  await f.open('C', '/whoami', {})
+  creating.release()
+  await refused
+  await pause(200)
+  assert.equal(browser.contexts().length, 1)
+  assert.equal(closes, 1)
+})
+
+test('service.close cancels an open that is waiting, and no browser runs afterwards', async t => {
+  const f = await setup(t, { maxSessions: 1 })
+  await f.open('A', '/set?a=1')
+  const saving = gate(f.context('A'), 'storageState')
+  const refused = assert.rejects(f.open('B', '/whoami'), /has been closed/)
+  await saving.reached
+  const closed = f.service.close()
+  saving.release()
+  await closed
+  await refused
+  await pause(300)
+  assert.ok((f.service as any).browser === undefined)
+  assert.equal((f.service as any).sessions.size, 0)
+  assert.deepEqual(f.saved(), ['a=1', 'init=v'])
+})
+
+test('service.close during the browser launch leaves no browser; the service works again afterwards', async t => {
+  const f = await setup(t)
+  const launched: any[] = []
+  const track = (f.service as any).trackBrowser.bind(f.service)
+  ;(f.service as any).trackBrowser = (browser: any) => { launched.push(browser); return track(browser) }
+  const refused = assert.rejects(f.open('A', '/whoami'), /has been closed/)
+  await pause(5)
+  await f.service.close()
+  await refused
+  await pause(300)
+  assert.ok((f.service as any).browser === undefined)
+  assert.ok(launched.every(browser => !browser.isConnected()))
+  await f.open('A', '/whoami')
+  assert.deepEqual(f.sent(), ['init=v'])
+})
+
+test('a transient operation that waits for a save does not start a browser after service.close', async t => {
+  const f = await setup(t)
+  await f.open('A', '/set?a=1')
+  const saving = gate(f.context('A'), 'storageState')
+  const closing = f.close('A')
+  await saving.reached
+  const refused = assert.rejects(f.service.render(f.base + '/whoami', [], { authProfile: 'p' }), /has been closed/)
+  const closed = f.service.close()
+  saving.release()
+  await Promise.all([closing, closed, refused])
+  await pause(300)
+  assert.ok((f.service as any).browser === undefined)
+})
+
+test('two calls on one session at the same time share one context', async t => {
+  const f = await setup(t)
+  await Promise.all([f.service.read({ session: 'A' }), f.service.read({ session: 'A' })])
+  assert.equal((f.service as any).browser.contexts().length, 1)
+})
+
+test('a login state the browser does not return is reported as failed, without the browser\'s message', async t => {
+  const f = await setup(t, { maxSessions: 1 })
+  await f.open('A', '/set?a=1')
+  await f.close('A')
+  assert.equal((await f.service.status()).authProfiles[0]!.writeBack?.outcome, 'written')
+  await f.open('A', '/set?b=1')
+  f.context('A').storageState = async () => { throw new Error('made-up-secret at ' + f.dir) }
+  await f.open('B', '/whoami', {})
+  await pause(300)
+  const writeBack = (await f.service.status()).authProfiles[0]!.writeBack!
+  assert.equal(writeBack.outcome, 'failed')
+  assert.equal(writeBack.reason, 'the browser did not return its state')
+  await f.open('C', '/whoami')
+  f.context('C').storageState = async () => { throw new Error('made-up-secret at ' + f.dir) }
+  await assert.rejects(f.close('C'), (error: Error) => {
+    assert.match(error.message, /auth profile p was not saved: the browser did not return its state$/)
+    assert.doesNotMatch(String(error.stack), /made-up-secret/)
+    return true
+  })
+})
+
+test('service.close reports a login state that was not saved in time, also one of an evicted session', async t => {
+  const f = await setup(t, { maxSessions: 1 })
+  ;(f.service as any).shutdownWaitMs = 500
+  const before = fs.readFileSync(f.stateFile, 'utf8')
+  await f.open('A', '/set?a=1')
+  const saving = gate(f.context('A'), 'storageState')
+  await f.open('B', '/whoami', {})
+  await saving.reached
+  const browser = (f.service as any).browser
+  await assert.rejects(f.service.close(), /auth profile p was not saved: the browser was closed before its state was read/)
+  assert.equal(browser.isConnected(), false)
+  assert.equal((await f.service.status()).authProfiles[0]!.writeBack?.outcome, 'failed')
+  saving.release()
+  await pause(200)
+  assert.equal((await f.service.status()).authProfiles[0]!.writeBack?.outcome, 'failed')
+  assert.equal(fs.readFileSync(f.stateFile, 'utf8'), before)
+})
+
+test('service.close reports a login state whose context was already gone', async t => {
+  const f = await setup(t)
+  await f.open('A', '/set?a=1')
+  f.context('A').storageState = async () => { throw new Error('browserContext.storageState: Target page, context or browser has been closed') }
+  await assert.rejects(f.service.close(), /auth profile p was not saved: the browser had closed/)
+  assert.equal((await f.service.status()).authProfiles[0]!.writeBack?.outcome, 'failed')
+})
+
+test('a state file with the wrong structure is refused when it is loaded and left alone', async t => {
+  const f = await setup(t)
+  fs.writeFileSync(f.stateFile, JSON.stringify({ cookies: { sid: 'made-up-secret' }, origins: [] }))
+  const before = fs.readFileSync(f.stateFile, 'utf8')
+  await assert.rejects(f.open('A', '/whoami'), (error: Error) => {
+    assert.match(error.message, /auth profile p storageState file does not have the structure/)
+    assert.doesNotMatch(String(error.stack), /made-up-secret|p\.json/)
+    return true
+  })
+  assert.equal(fs.readFileSync(f.stateFile, 'utf8'), before)
+})
+
+const PACK = { rulePacks: { pack: { matches: ['127.0.0.1'], steps: [{ type: 'click', selector: '#rule' }, { type: 'wait', waitMs: 100 }] } } }
+const clicks = (f: { seen: { host: string; path: string }[] }) => f.seen.filter(request => request.path === '/clicked').map(request => request.host)
+const recipeTo = (f: Awaited<ReturnType<typeof setup>>, target: string, opts: Record<string, unknown> = {}) => f.service.recipe(
+  [{ type: 'goto', url: target }, { type: 'assert', urlIncludes: 'http' }],
+  { url: f.base + '/whoami', session: 'A', schemaVersion: 2, allowedDomains: ['127.0.0.1', 'localhost'], ...opts },
+)
+
+test('a recipe that goes to another site does not inherit a rule pack that does not cover it', async t => {
+  const f = await setup(t, PACK)
+  await f.open('A', '/whoami', { rulePack: 'pack' })
+  assert.deepEqual(clicks(f), ['127.0.0.1'])
+  const run = await recipeTo(f, f.other + '/whoami')
+  assert.equal(run.executionStatus, 'completed')
+  assert.deepEqual(clicks(f), ['127.0.0.1'], 'no rule step ran on either site of the recipe')
+})
+
+test('a recipe does not carry a named rule pack or login state to a site they do not cover', async t => {
+  const f = await setup(t, PACK)
+  for (const opts of [{ rulePack: 'pack' }, { authProfile: 'p' }, { rulePack: 'pack', isolated: true }]) {
+    const run = await recipeTo(f, f.other + '/whoami', opts)
+    assert.equal(run.executionStatus, 'failed')
+    assert.match(run.failedStep!.message, /is not allowed for localhost/)
+    assert.equal(run.failedStep!.errorCode, 'POLICY_DENIED')
+  }
+  assert.ok(f.seen.every(request => request.host === '127.0.0.1'), 'nothing was requested from the other site')
+})
+
+test('a recipe whose goto is redirected to a site the pack or login does not cover stops there, without running rules', async t => {
+  const f = await setup(t, PACK)
+  for (const opts of [{ rulePack: 'pack' }, { authProfile: 'p' }]) {
+    const run = await recipeTo(f, `${f.base}/go?to=${encodeURIComponent(f.other + '/whoami')}`, opts)
+    assert.equal(run.executionStatus, 'failed')
+    assert.match(run.failedStep!.message, /is not allowed for localhost/)
+  }
+  assert.ok(clicks(f).every(host => host === '127.0.0.1'))
+  assert.ok(f.seen.filter(request => request.host === 'localhost').every(request => request.cookies.length === 0))
+})
+
+test('rules do not run on the site a target.open was redirected to', async t => {
+  const f = await setup(t, PACK)
+  const opened = await f.open('A', `/go?to=${encodeURIComponent(f.other + '/whoami')}`, { rulePack: 'pack' })
+  assert.match(opened.url, /localhost/)
+  assert.deepEqual(clicks(f), [])
 })
