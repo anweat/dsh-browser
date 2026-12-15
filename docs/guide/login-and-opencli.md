@@ -11,6 +11,46 @@
 - 生成登录态：`npx playwright codegen --save-storage=storageState.json`（或复用 `dsh-web-search-pro` 的 `scripts/save-login.mjs`），把产物路径填进 `storageStatePath`。
 - opencli 的社交平台后端（小红书/推特/Reddit/IG/FB）仍需浏览器扩展 + 登录态在线，装好 opencli 也绕不开扩展。
 
+## `persistState` 怎么回写
+
+`persistState: true` 的 profile **只在 context 关闭时写盘**：`target.close`、最后一个页面关闭、context 重建、`maxSessions` 逐出、插件卸载，以及 render / snapshot / 搜索 / 脚本这类一次性 context 用完时。平时的动作不写盘，所以浏览器崩溃、进程被杀或直接退出时，上次写盘之后的变化会丢。
+
+写的是**合并增量**，不是用 context 的全量状态覆盖文件：
+
+- **多个会话共用一个 profile**：关闭时只把“这个 context 相对它载入时改了什么”合并进此刻的文件，所以两边新增的 cookie 和 localStorage 都在，与关闭顺序无关。
+- **冲突**：两边都收到同一个 cookie 的新值时，后关闭的为准；先关闭的那个保存得慢、落在后面时也一样。先后按每个 cookie、每个 localStorage 键分别判断（删除也算），所以它只让出后关闭的会话真正改过的那几项，其余照常写入。删除、以及只更新有效期的变化，只在文件里仍是本 context 载入时的那个值时才生效；别的会话已经换掉或删掉它时，以文件里的为准，不会把旧值或已删的写回来。合并按单个 cookie 进行，不会识别账号：两个会话用同一个 profile 登录不同账号，得到的是混合状态，请分成两个 profile。
+- **profile 域名之外**的 cookie 不写入；文件里原有的其他域名、过期条目和 IndexedDB 原样保留。
+- **空态保护**：文件里还有可用的 cookie（未过期、值非空）时，下面两种情况保留文件里的全部 cookie：正在关闭的 context 一个可用的都不剩；或者合并完文件里一个都不剩（例如两个会话各删了一部分）。这时 localStorage 也只加入文件里还没有的键，不删除、不改写已有的，因为退出登录往往会同时清掉它们。因此在页面上退出登录不会清掉保存的登录态；**要真正清除，请删除状态文件和它的 `.bak`**（先关掉正在用它的会话）。站点退出时若还留着统计类 cookie，就不算空态，退出会照常写入，这时靠备份找回。
+- **备份**：内容有变化时，原文件存成 `<状态文件>.bak`（只留上一版，权限与主文件同为 `0600`）。恢复就是把 `.bak` 复制回去。主文件和备份要么都换，要么都不动：主文件换不掉时，原来的备份不受影响；备份换不掉时，主文件退回原样。只有连退回也失败，才会在旁边留下一个 `.bak.tmp-…` 文件，里面是上一版。
+- **格式检查**：文件不是合法 JSON，或者 `cookies`、`origins` 等字段写了但类型不对（包括 `null`）时，载入和回写都会拒绝，文件和备份都不动。
+- **看结果**：`runtime.status` 的 `authProfiles[].writeBack` 是本进程最近一次回写的结果：`written`、`unchanged`、`kept`（触发了空态保护，cookie 没动）或 `failed`（带原因：写不进去、浏览器没有返回状态、关闭浏览器前没存完），不含 cookie 名、值或路径。`target.close` 写失败会报错；逐出时写失败不影响别的会话，只在这里看得到。
+
+被逐出或刚关闭的会话还在写盘时，再次打开同一个 profile 会等它写完（最多 5 秒）。等待期间这个会话自己又被 `maxSessions` 挤掉，或者插件被卸载，打开会报错并且不留下页面，重新打开即可。插件卸载（`service.close()`）最多等 10 秒，没存完的登录态记为 `failed`，`service.close()` 也会报错，而且这份保存就此作废，之后不会再写文件或改状态。存好了、只是 context 关得慢的不算失败。正在使用的一次性 context（render、脚本等）也会保存。插件卸载时在控制台写一行警告，只含 profile 名和原因。多个**进程**共用一个状态文件时没有跨进程锁，两边若在同一瞬间写，仍可能丢一方的变化。
+
+## 使用 AuthProfile 前要知道的
+
+- **明文凭据**：状态文件和 `.bak` 都是明文 JSON，拿到它就等于拿到登录。写出的文件权限是 `0600`，但在 Windows 上这不构成访问控制，请用系统 ACL 保护所在目录；不要提交到仓库，也不要放进同步盘。不用了就两个都删掉。
+- **存了哪些东西**：cookie（含 HttpOnly）和 localStorage。**不含** sessionStorage、Service Worker、只在页面内存里的登录值；IndexedDB 不采集，手工放进文件的会保留。登录信息只放在这些地方的站点，不能靠 AuthProfile 恢复。
+- **过期 cookie 不会载入**：浏览器创建 context 时直接丢掉它们，页面和服务器都看不到，所以看起来像“登录丢了”。插件回写时把它们留在文件里，但它们不是有效登录。把 `expires` 改成 `-1` 只会让浏览器把它当会话 cookie 收下，并不延长有效期，服务器仍可能拒绝。
+- **父域 cookie**：登录 cookie 常设在父域（`.example.com`）。`allowedDomains` 只写 `www.example.com` 会把它们静默滤掉，要写 `example.com`。代价是匹配按后缀：写了父域，它的**所有**子域都能用这份登录态，包括别人托管内容的子域。
+- **`defaultAuthProfile` 对整个实例生效**：每个没有指名 profile 的会话都会用它，不只是某一个会话。多个会话各用各的登录时不要设它，在 `target.open` 里逐次指名。
+- **已登录的临时会话转不成 AuthProfile**：没有导出当前 context 登录态的动作。要持久化，就用 `persistState` 的 profile 重新打开并登录一次。
+
+## 不写 `authProfile` 时用哪个
+
+| 情况 | 用哪个 profile |
+|---|---|
+| 会话还没有 context | `defaultAuthProfile`（没设就没有） |
+| 还没有页面时先调用了不带 URL 的动作（如 `observe.read`） | 同上。空白页没有域名可查，先载入 profile；第一次 `target.open` 再检查域名，不允许就拒绝（`POLICY_DENIED`） |
+| 会话已有 context，目标域名在它的 profile 允许范围内 | 沿用，不重建 |
+| 会话已有 context，目标域名**不在**允许范围内 | 登录态不跟过去：先按上面的规则保存，再关闭旧 context，按“还没有 context”处理。结果里 `contextRebuilt.changed` 含 `authProfile`，`note` 写明原因；若 `defaultAuthProfile` 也不允许该域名，则拒绝，当前页面不动 |
+
+`rulePack` 同理：省略就沿用，目标域名不匹配时不带过去。显式写了 `authProfile` / `rulePack` 而不允许该域名时直接拒绝，当前页面不动。想在同一个域名上去掉 profile，先 `target.close`。
+
+**配方（recipe）里的 `goto`**：一个配方从头到尾用同一个 context，登录态和规则包不能中途换掉，所以 `goto` 只能去两者都允许的域名。超出时这一步失败（`POLICY_DENIED`），不发请求；被重定向到范围外时在落地后停下，不执行规则包的步骤。省略 `authProfile` / `rulePack` 时，沿用的条件是它覆盖起始 URL 和**所有** `goto` 的域名，否则按上表“不在允许范围内”处理，从干净的 context 开始。需要跨站的配方，请让 profile 的 `allowedDomains` 和规则包的 `matches` 覆盖这些域名，或者拆成几个配方。
+
+**规则包的步骤**只在页面当前域名匹配时执行，每一步之前都会检查：`target.open` 等被重定向到别处时不执行，某一步点击后离开了匹配的域名，后面的步骤也不再执行。`initScriptPath` 的脚本不同，它属于整个 context，重定向或点击去到的其他站点也会运行它，需要限制时请在脚本里自己判断 `location.hostname`。
+
 ## OpenCLI 的安装与查找
 
 要用站点 adapter（`opencli.*`）或 Web Search Pro 的 `browser-opencli` 后端时：`npm i -g @jackwener/opencli`，装完重启 DSH，再调用 `opencli.status`。插件按这个顺序找它：环境变量 `DSH_BROWSER_OPENCLI`（`main.js`、`opencli` 启动器或包目录）→ profile 里自己装的 → `PATH` 上的 `opencli` → `npm root -g` → 常见全局目录（Homebrew、`~/.npm-global`、nvm / fnm / Volta 的各个 Node 版本）。从程序坞启动的桌面版没有 shell 的 `PATH`，所以最后两步专门兜这种情况；找不到时设 `DSH_BROWSER_OPENCLI`。`DSH_BROWSER_OPENCLI` 一旦设置就只认它：路径写错时不会悄悄改用别处的 OpenCLI，而是在 `opencli.status` 里点名报错。

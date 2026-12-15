@@ -2,7 +2,7 @@
 
 import { ActionArgError, type ActionDef, type ActionTopic } from './types.ts'
 import { TARGET_PARAMS } from './schema.ts'
-import { targetOf } from './shared.ts'
+import { callOf, targetOf } from './shared.ts'
 import { ObserveArgError, OBSERVE_SECTIONS } from '../observe.ts'
 
 const OBSERVE_TOPICS: Record<string, ActionTopic> = {
@@ -70,7 +70,7 @@ export const OBSERVE_ACTIONS: ActionDef[] = [
     examples: [{ args: {} }, { args: { sections: ['controls'], locator: { selector: 'form' } }, note: 'fields of one form (role form only matches a form that has an accessible name)' }],
     async execute(args, ctx) {
       const plain = ['sections', 'selector', 'locator', 'region', 'maxItems', 'maxBytes', 'includeValues', 'timeoutMs'].every(key => args[key] === undefined)
-      if (plain) return ctx.service.read({ session: ctx.session })
+      if (plain) return ctx.service.read({ ...callOf(ctx) })
       try {
         return await ctx.service.observe({
           ...args.sections ? { sections: args.sections } : {},
@@ -80,7 +80,7 @@ export const OBSERVE_ACTIONS: ActionDef[] = [
           ...args.maxBytes !== undefined ? { maxBytes: args.maxBytes } : {},
           ...args.includeValues !== undefined ? { includeValues: args.includeValues } : {},
           ...args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {},
-          session: ctx.session,
+          ...callOf(ctx),
         })
       } catch (error) {
         if (error instanceof ObserveArgError) throw new ActionArgError(error.message)
@@ -113,7 +113,7 @@ export const OBSERVE_ACTIONS: ActionDef[] = [
         ...args.format ? { format: args.format } : {},
         ...args.quality !== undefined ? { quality: args.quality } : {},
         ...args.filename ? { filename: args.filename } : {},
-        session: ctx.session,
+        ...callOf(ctx),
       })
     },
   },

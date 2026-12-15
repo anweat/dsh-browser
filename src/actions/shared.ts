@@ -1,9 +1,9 @@
 /** Helpers shared by the action group modules. @module dsh-browser/actions/shared */
 
-import type { BrowserLocatorSpec, BrowserTarget } from '../browser-service.ts'
+import type { BrowserLocatorSpec, BrowserTarget, CallOptions } from '../browser-service.ts'
 import type { RecipeRunResult } from '../automation.ts'
 import { hintFor } from './errors.ts'
-import { ActionArgError, type ActionOutcome } from './types.ts'
+import { ActionArgError, type ActionContext, type ActionOutcome } from './types.ts'
 
 export const COMPLIANCE_NOTICE = 'The caller/operator must use this capability according to the target site rules and applicable requirements; dsh-browser only executes the requested browser operation and does not determine whether a particular use is permitted.'
 
@@ -13,6 +13,11 @@ export function targetOf(args: { selector?: unknown; locator?: unknown }, requir
   if (args.selector === undefined && args.locator && typeof args.locator === 'object') return args.locator as BrowserLocatorSpec
   if (!required && args.selector === undefined && args.locator === undefined) return undefined
   throw new ActionArgError('provide exactly one of selector or locator', 'Pass either selector (CSS string) or locator (object), not both.')
+}
+
+/** Whose call it is, what cancels it and when its time is up: for every service method that may have to wait its turn. */
+export function callOf(ctx: ActionContext): CallOptions {
+  return { session: ctx.session, signal: ctx.signal, ...ctx.deadlineAt !== undefined ? { deadlineAt: ctx.deadlineAt } : {} }
 }
 
 /** The `expectGeneration` guard of an act.* call, ready to spread into the service options. */

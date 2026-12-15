@@ -11,7 +11,7 @@ import assert from 'node:assert/strict'
 import { Context } from '@deepseek-ai/cordis'
 import ToolsService from '@deepseek-ai/dsh-tools'
 import plugin from '../../src/index.ts'
-import { BrowserService } from '../../src/browser-service.ts'
+import { BrowserService, sessionKeyFor } from '../../src/browser-service.ts'
 import { resolveConfig } from '../../src/config.ts'
 import { OriginChangedError } from '../../src/actions/errors.ts'
 import { detectBrowser, startFixtureServer } from './support.ts'
@@ -236,5 +236,132 @@ describe('automatic approval of script.evaluate in the real tool pipeline', { sk
     await assert.rejects(run, OriginChangedError)
     await new Promise(resolve => setTimeout(resolve, 200))
     assert.deepEqual([a.hits().raced, b.hits().raced], [1, undefined])
+  })
+
+  /** A made-up login for 127.0.0.1 only; `localhost` on the same port is the site outside the profile. */
+  function loginProfile(): Record<string, unknown> {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-browser-e2e-auto-login-'))
+    cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }))
+    const file = path.join(dir, 'p.json')
+    const cookie = { name: 'demo', value: 'made-up', domain: '127.0.0.1', path: '/', expires: Math.floor(Date.now() / 1000) + 86_400, httpOnly: false, secure: false, sameSite: 'Lax' }
+    fs.writeFileSync(file, JSON.stringify({ cookies: [cookie], origins: [] }))
+    return { authProfiles: { p: { storageStatePath: file, allowedDomains: ['127.0.0.1'], persistState: true } } }
+  }
+  const LOGIN_ASKED = /Not approved automatically: the page uses a saved login$/
+
+  it('a login profile kept by an open that does not name it is not reviewed; the clean context of another site is', async () => {
+    const a = await site()
+    const outside = a.base.replace('127.0.0.1', 'localhost')
+    const { action, asked, reviews, browser } = await host({ ...loginProfile(), autoReview: { enabled: true } })
+    const run = async () => value(await action('script.evaluate', { expression: '1 + 1' }))
+    const cookies = async () => (await (browser.sessionState({ id: S }) as any).context.cookies()).length
+
+    await action('target.open', { url: `${a.base}/index.html`, authProfile: 'p' })
+    await run()
+    await action('target.open', { url: `${a.base}/index.html?again` })
+    assert.equal(await cookies(), 1, 'the profile was kept')
+    await run()
+    assert.deepEqual([asked.length, reviews.length], [2, 0])
+    for (const reason of asked) assert.match(reason, LOGIN_ASKED)
+
+    await action('target.open', { url: `${outside}/index.html` })
+    assert.equal(await cookies(), 0, 'the profile was left behind')
+    await run()
+    assert.deepEqual([asked.length, reviews.length], [2, 1], 'no login in this context: the model is asked, not the user')
+
+    await action('target.open', { url: `${a.base}/index.html`, authProfile: 'p' })
+    await run()
+    assert.deepEqual([asked.length, reviews.length], [3, 1], 'logged in again: the user is asked')
+  })
+
+  it('the default login profile is not reviewed either, also on a page a first action without a URL opened', async () => {
+    const a = await site()
+    const { action, asked, reviews } = await host({ ...loginProfile(), defaultAuthProfile: 'p', autoReview: { enabled: true } })
+    await action('observe.read')
+    await action('target.open', { url: `${a.base}/index.html` })
+    value(await action('script.evaluate', { expression: '1' }))
+    assert.deepEqual([asked.length, reviews.length], [1, 0])
+    assert.match(asked[0]!, LOGIN_ASKED)
+  })
+
+  it('a session that gets a login on the same origin while the review runs is asked, not approved', async () => {
+    const a = await site()
+    let reopen = async () => {}
+    const { action, asked, reviews, log, browser } = await host({ ...loginProfile(), autoReview: { enabled: true } }, { onReview: () => reopen() })
+    await action('target.open', { url: `${a.base}/index.html` })
+    reopen = async () => { await browser.open(`${a.base}/index.html`, { session: sessionKeyFor({ id: S }), authProfile: 'p' }) }
+    value(await action('script.evaluate', { expression: '1' }))
+    assert.deepEqual([asked.length, reviews.length], [1, 1])
+    assert.match(asked[0]!, LOGIN_ASKED)
+    assert.deepEqual(log().map(entry => entry.outcome), ['asked'])
+  })
+
+  it('an approved script runs in the page that was approved, not in one that replaced it on the same origin', async () => {
+    const a = await site()
+    const service = new BrowserService(resolveConfig({ enabled: true, headless: true, verbose: false, ...loginProfile(), ...browserConfig } as never))
+    cleanups.push(() => service.close())
+    const run = () => service.evaluate('fetch("/hit?who=replaced").then(() => 1)', { expectOrigin: a.base })
+    await service.open(`${a.base}/index.html`)
+    // The rebuild is already under way when the script arrives.
+    const rebuilt = service.open(`${a.base}/index.html`, { authProfile: 'p' })
+    await assert.rejects(run, OriginChangedError)
+    await rebuilt
+    // The rebuild finishes while the script waits for the session's page.
+    const ensure = (service as any).ensureActivePage.bind(service)
+    ;(service as any).ensureActivePage = async (...args: unknown[]) => {
+      await service.open(`${a.base}/index.html`, { authProfile: '' })
+      return ensure(...args)
+    }
+    await assert.rejects(run, OriginChangedError)
+    ;(service as any).ensureActivePage = ensure
+    assert.equal(a.hits().replaced, undefined)
+    // Evicted or closed: the script does not get a fresh blank page either.
+    await service.closePage(service.sessionState(undefined))
+    await assert.rejects(run, OriginChangedError)
+    assert.equal(service.sessionState(undefined)?.page, undefined)
+  })
+
+  it('a page that replaces the reviewed one on the same origin during the review is not scripted', async () => {
+    const a = await site()
+    let replace = async () => {}
+    const { action, asked, log, browser } = await host({ autoReview: { enabled: true } }, { onReview: () => replace() })
+    await action('target.open', { url: `${a.base}/index.html` })
+    const before = browser.sessionState({ id: S })!.page
+    replace = async () => { await browser.open(`${a.base}/index.html`, { session: sessionKeyFor({ id: S }), viewport: { width: 700, height: 500 } }) }
+    a.resetHits()
+    const envelope = await action('script.evaluate', { expression: 'fetch("/hit?who=swapped").then(() => 1)' })
+    assert.ok(browser.sessionState({ id: S })!.page !== before, 'the page was replaced')
+    assert.equal(envelope.error?.code, 'TARGET_STALE', JSON.stringify(envelope))
+    assert.equal(a.hits().swapped, undefined)
+    assert.equal(asked.length, 0)
+    assert.deepEqual(log().map(entry => entry.outcome), ['allowed', 'blocked'])
+  })
+
+  it('a grant covers the page it was checked for, not one that replaces it before the script runs', async () => {
+    const a = await site()
+    const { action, log, browser } = await host({ evaluateGrants: [{ session: S, origin: a.base }] })
+    await action('target.open', { url: `${a.base}/index.html` })
+    const evaluate = browser.evaluate.bind(browser)
+    browser.evaluate = async (expression, opts) => {
+      await browser.open(`${a.base}/index.html`, { session: sessionKeyFor({ id: S }), viewport: { width: 700, height: 500 } })
+      return evaluate(expression, opts)
+    }
+    const envelope = await action('script.evaluate', { expression: 'fetch("/hit?who=granted").then(() => 1)' })
+    assert.equal(envelope.error?.code, 'TARGET_STALE', JSON.stringify(envelope))
+    assert.equal(a.hits().granted, undefined)
+    assert.deepEqual(log().map(entry => entry.outcome), ['allowed', 'blocked'])
+  })
+
+  it('a script that timed out before it was sent does not run later', async () => {
+    const a = await site()
+    const service = new BrowserService(resolveConfig({ enabled: true, headless: true, verbose: false, ...browserConfig } as never))
+    cleanups.push(() => service.close())
+    await service.open(`${a.base}/index.html`)
+    const page = service.sessionState(undefined)!.page
+    const original = page.evaluateHandle.bind(page)
+    page.evaluateHandle = async (source: string) => { await new Promise(resolve => setTimeout(resolve, 1_500)); return original(source) }
+    await assert.rejects(service.evaluate('fetch("/hit?who=late").then(() => 1)', { expectOrigin: a.base, timeoutMs: 1_000 }), /timed out/)
+    await new Promise(resolve => setTimeout(resolve, 1_000))
+    assert.equal(a.hits().late, undefined)
   })
 })

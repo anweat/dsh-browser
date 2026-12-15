@@ -36,6 +36,11 @@ function validateStep(step: RuleStep): void {
   }
 }
 
+/** Whether a configured pack covers a host; false for a pack that is not configured. */
+export function rulePackMatches(packs: Record<string, RulePackConfig>, id: string, hostname: string): boolean {
+  return matchHost(hostname, packs[id]?.matches ?? [])
+}
+
 export function resolveRulePack(packs: Record<string, RulePackConfig>, id: string | undefined, targetUrl: string): ResolvedRulePack | undefined {
   if (!id) return undefined
   const pack = packs[id]
@@ -55,9 +60,12 @@ export function resolveRulePack(packs: Record<string, RulePackConfig>, id: strin
   return { id, ...pack, steps }
 }
 
+/** Run a pack's steps while the page is on a host the pack matches: a redirect, or a step that navigates, ends them. */
 export async function applyRuleSteps(page: any, pack: ResolvedRulePack | undefined): Promise<void> {
   if (!pack) return
+  const covered = () => { try { return matchHost(new URL(page.url()).hostname, pack.matches ?? []) } catch { return false } }
   for (const step of pack.steps) {
+    if (!covered()) return
     try {
       if (step.type === 'waitFor') await page.waitForSelector(step.selector, { timeout: step.timeoutMs ?? 15_000 })
       else if (step.type === 'click') { await page.waitForSelector(step.selector, { timeout: step.timeoutMs ?? 15_000 }); await page.click(step.selector) }

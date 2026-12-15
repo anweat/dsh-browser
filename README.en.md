@@ -139,7 +139,7 @@ Change them in the settings card, or in the profile configuration (a fully comme
 | `executablePath` | empty | absolute path of a custom browser executable |
 | `browserRuntime` | `playwright` | `patchright`: Chromium only, friendlier to automation detection |
 | `opencliEnabled` | `true` | master switch for OpenCLI; without OpenCLI installed it only makes `opencli.*` unavailable |
-| `authProfiles` / `defaultAuthProfile` | empty | domain-scoped login states (`allowedDomains`, `storageStatePath`, `persistState`) |
+| `authProfiles` / `defaultAuthProfile` | empty | domain-scoped login states (`allowedDomains`, `storageStatePath`, `persistState`); the state file is a plain-text credential and `defaultAuthProfile` applies to every session, see [login state](https://github.com/anweat/dsh-browser/blob/master/docs/guide/login-and-opencli.md) |
 | `allowPrivateHosts` | `false` | lets the agent put localhost and private-network addresses into login domains |
 | `downloadDir` / `downloadMaxBytes` | `$DSH_HOME/data/browser/downloads` / 100 MiB | download directory and per-file cap |
 

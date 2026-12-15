@@ -13,9 +13,14 @@ function ctxWith(service: unknown) {
 
 test('observe.read: plain calls keep the old read path; sections reach the observer; a bad limit is INVALID_ARGS', async () => {
   const seen: unknown[] = []
+  // Every call also carries its own signal and deadline.
+  const note = (name: string, { signal, deadlineAt, ...opts }: any) => {
+    assert.ok(signal instanceof AbortSignal && deadlineAt > Date.now())
+    seen.push([name, opts])
+  }
   const service = {
-    read: async (opts: unknown) => { seen.push(['read', opts]); return { url: 'http://x/', title: 'T', text: 'hello' } },
-    observe: async (opts: unknown) => { seen.push(['observe', opts]); return { url: 'http://x/', title: 'T', controls: [] } },
+    read: async (opts: unknown) => { note('read', opts); return { url: 'http://x/', title: 'T', text: 'hello' } },
+    observe: async (opts: unknown) => { note('observe', opts); return { url: 'http://x/', title: 'T', controls: [] } },
   }
   assert.equal((await runAction('observe.read', {}, ctxWith(service), ENV)).ok, true)
   const reply = await runAction('observe.read', { sections: ['controls', 'links'], locator: { role: 'form' }, maxItems: 5, maxBytes: 4000, includeValues: true }, ctxWith(service), ENV)

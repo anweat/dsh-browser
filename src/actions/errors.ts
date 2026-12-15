@@ -64,7 +64,7 @@ export class RecipeAssertionError extends Error {
 /** Thrown when an automatically approved script finds the page on another origin than the approved one. Nothing ran. */
 export class OriginChangedError extends Error {
   constructor(expected: string) {
-    super(`script.evaluate did not run: its automatic approval covers ${expected} only, and the page is not there any more`)
+    super(`script.evaluate did not run: its automatic approval covers the page that was open on ${expected}, and that page has left or been replaced`)
     this.name = 'OriginChangedError'
   }
 }

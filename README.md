@@ -137,7 +137,7 @@ read_image({"file_path":"<上一步返回的 path>"})
 | `executablePath` | 空 | 自定义浏览器可执行文件的绝对路径 |
 | `browserRuntime` | `playwright` | `patchright`：仅 Chromium，对自动化检测更友好 |
 | `opencliEnabled` | `true` | OpenCLI 总开关；没装 OpenCLI 时只是 `opencli.*` 不可用 |
-| `authProfiles` / `defaultAuthProfile` | 空 | 按域名限定的登录态（`allowedDomains`、`storageStatePath`、`persistState`） |
+| `authProfiles` / `defaultAuthProfile` | 空 | 按域名限定的登录态（`allowedDomains`、`storageStatePath`、`persistState`）；状态文件是明文凭据，`defaultAuthProfile` 对所有会话生效，见[登录态复用](https://github.com/anweat/dsh-browser/blob/master/docs/guide/login-and-opencli.md) |
 | `allowPrivateHosts` | `false` | 允许 agent 把 localhost / 内网地址写进登录域名 |
 | `downloadDir` / `downloadMaxBytes` | `$DSH_HOME/data/browser/downloads` / 100 MiB | 下载目录与单个文件上限 |
 

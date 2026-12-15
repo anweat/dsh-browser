@@ -54,12 +54,12 @@
         # ── 登录与权限 ──────────────────────────────────────────────────────
         allowPrivateHosts: false # true 时 agent 才能把 localhost/.internal/内网 IP 写进 allowedDomains。风险：扩大 agent 可授权的范围。默认 false
         storageStatePath: ''     # 旧版全局登录态 JSON（对所有站点生效，无域名限制）；新配置请用 authProfiles
-        defaultAuthProfile: forum # 未显式选择时使用的 profile 名（必须存在）；crawl 始终匿名
+        defaultAuthProfile: forum # 未显式选择时使用的 profile 名（必须存在）；对本实例的所有会话生效；crawl 始终匿名
         authProfiles:            # 按域名限定的命名登录态；设置卡片里是“登录 profile”列表，可在弹窗里增删改
           forum:
-            storageStatePath: 'D:/secrets/forum.json' # Playwright storageState JSON；含 cookie，不要提交到仓库
-            allowedDomains: [example.com]             # 只有这些域名（含子域）能用它；至少一个
-            persistState: false  # 默认只读（文件须已存在）；true 才会在 context 关闭时原子回写刷新后的状态，文件可先不存在
+            storageStatePath: 'D:/secrets/forum.json' # Playwright storageState JSON；明文凭据，不要提交到仓库
+            allowedDomains: [example.com]             # 只有这些域名（含所有子域）能用它；至少一个。父域 cookie 要写父域
+            persistState: false  # 默认只读（文件须已存在）；true 才会在 context 关闭或被逐出时把变化合并回文件（先留 .bak），文件可先不存在
         rulePacks:               # 域名限定、哈希固定的页面增强包；结构复杂，只在配置文件里编辑
           forum-enhanced:
             matches: [example.com]
@@ -108,11 +108,20 @@
 
 ## RulePack 的步骤
 
-`rulePacks.<名称>.steps` 只允许有界步骤：`waitFor`（`selector`，`timeoutMs` ≤ 30000，可 `optional`）、`click`（同上）、`scroll`（`deltaY`、`repeat`、`waitMs`）、`wait`（`waitMs` 0–10000）。`initScriptPath` 指向的脚本必须是本地文件、不超过 64KB，且 `initScriptSha256` 与内容一致。RulePack 结构复杂，只在配置文件里编辑，设置卡片只列名称。
+`rulePacks.<名称>.steps` 只允许有界步骤：`waitFor`（`selector`，`timeoutMs` ≤ 30000，可 `optional`）、`click`（同上）、`scroll`（`deltaY`、`repeat`、`waitMs`）、`wait`（`waitMs` 0–10000）。步骤只在页面当前域名匹配 `matches` 时执行。`initScriptPath` 指向的脚本必须是本地文件、不超过 64KB，且 `initScriptSha256` 与内容一致。RulePack 结构复杂，只在配置文件里编辑，设置卡片只列名称。
 
 ## 保存后何时生效
 
 所有可在设置卡片里编辑的字段都是 `.volatile()`（`rulePacks`、`evaluateGrants`、`autoReview` 不是，只能改配置文件）：在设置卡片里保存后，新值会写入运行中的配置引用，但浏览器进程、工具暴露（`automationMode`、`toolSurface`、`modelDevelopmentEnabled`）与审批规则在启动时一次读取，所以**保存后仍需重启 profile 才生效**；`executablePath`、context 创建期选项（视口、`userAgent`、`locale`、`timezoneId`、代理）和下载目录同样在插件挂载时解析。仅刷新网页不会重新加载插件。
+
+> **运行中直接编辑 `cordis.patch.yml` 可能重载插件，关掉所有会话的页面。** 宿主启用了 HMR（`dsh-hmr`）时会监视这个文件，保存后立即重新应用：
+>
+> - `browser` 条目里改了不是 `.volatile()` 的键（`rulePacks`、写错或不认识的键），或者插件自己的文件自启动后变过（例如刚升级或重装）：插件重载，**所有会话**的页面和 context 都关闭，只在内存里的 cookie 丢失，只有 `persistState: true` 的 profile 会保存。
+> - 只改了 `.volatile()` 的键（`authProfiles`、`usagePolicy`、`defaultAuthProfile` 等）：插件不重载，页面还在，但新值也**不生效**，仍要重启 profile。
+>
+> 所以请在没有会话用浏览器的时候改，改完重启 profile。运行中要调整 `authProfiles` 或 `usagePolicy`，用[策略覆盖层](policy-overlay.md)的动作，它立即生效，且只关闭失去登录态的会话。
+>
+> 以上按 `@deepseek-ai/cordis-plugin-loader` 1.2.0 实测（改 `authProfiles` / `usagePolicy` 不重载，改 `rulePacks` 或加未知键会重载），监视与“文件变过”的部分读自 `dsh-hmr` 0.3.0-rc.1 的源码。
 
 例外：提示文本覆盖里的目录、错误提示、skill 按调用实时读取，保存后下一次调用即生效（两个常驻工具的描述除外，见 [自定义提示文本](prompts.md)）；资产的增删改通过 loopback-only 的 Host RPC 即时落盘。
 

@@ -22,6 +22,7 @@ import { type CliResult, type OpencliSource } from './deps.ts';
 import { type BrowserPlan, type SystemBrowser } from './system-browser.ts';
 import type { ResolvedConfig } from './config.ts';
 import { type ResolvedAuthProfile } from './auth-profiles.ts';
+import { type WriteBackOutcome } from './auth-state.ts';
 import { type ResolvedRulePack } from './rule-packs.ts';
 import { type AnyRecipeStep, type RecipeRunResult, type RecipeStepResult } from './automation.ts';
 import type { OutputSpec, Postcondition } from './automation-v2.ts';
@@ -30,6 +31,7 @@ import { type AutomationMode } from './freedom.ts';
 import { type OpencliCatalogFilter, type OpencliCatalogItem } from './opencli-catalog.ts';
 import { UsageGovernor } from './usage-policy.ts';
 import { type AuditEntry, type ChangeMeta, type Direction, type PolicyChange, type PolicyDiff } from './policy-overlay.ts';
+import { Lease } from './lease.ts';
 import { type BrowserTarget } from './locator.ts';
 import { SessionJournal } from './journal.ts';
 import { type ObserveRegion, type ObserveSection } from './observe.ts';
@@ -231,10 +233,19 @@ export interface BrowserStatus {
     }[];
     usagePolicy: ResolvedConfig['usagePolicy'];
     usageGovernor: ReturnType<UsageGovernor['snapshot']>;
+    /**
+     * `writeBack` is the last save of a `persistState` profile in this process: `kept` means the closing context had lost
+     * every cookie, so the file was left alone. It never holds cookie names, values or paths.
+     */
     authProfiles: {
         id: string;
         allowedDomains: string[];
         persistState: boolean;
+        writeBack?: {
+            outcome: WriteBackOutcome | 'failed';
+            at: string;
+            reason?: string;
+        };
     }[];
     rulePacks: string[];
     builtinScripts: string[];
@@ -294,12 +305,26 @@ interface SessionState {
     capturedRequests: BrowserRequestRecord[];
     /** Monotonic tick of last use, for least-recently-used eviction. */
     lastUsed: number;
+    /** Held by every call that works on this session (see {@link Lease}). Closing the session ends it and puts a new one here. */
+    lease: Lease;
+    /** The end of the queue of calls that open or navigate under `lease`; the next one waits for it. Never rejects. */
+    queue?: Promise<void>;
+    /** The close of this session's last context, while it runs. Never rejects. */
+    releasing?: Promise<void>;
 }
 /** One tracked page of a session. */
 interface SessionPage {
     id: string;
     page: any;
     generation: number;
+}
+/** Whom a call on a session is for and how long it may take. */
+export interface CallOptions {
+    session?: string;
+    /** Cancels this one call: it does nothing that it has not begun. The session and the calls behind it go on. */
+    signal?: AbortSignal;
+    /** When the caller stops waiting (epoch ms): waiting for an element or a script ends before that. */
+    deadlineAt?: number;
 }
 /**
  * Session key for a tool execution.
@@ -347,6 +372,24 @@ export declare class BrowserService {
     /** The managed policy overlay merged over the configured authProfiles and usagePolicy (see policy-overlay.ts). */
     private readonly policyStore;
     private opencliCatalogCache?;
+    /** How every context of this service was created and ended. */
+    private readonly held;
+    /** The contexts that are not being ended yet, one-off ones included: `close()` has to save and close them. */
+    private readonly contexts;
+    /** Login states being saved. A save whose lease has ended writes nothing and reports nothing any more. */
+    private readonly saves;
+    /** Order in which contexts were ended, and per state file which of its entries the saves under way have changed. */
+    private saveClock;
+    private readonly ledgers;
+    /** Calls that open or navigate, those of sessions that are gone included; `close()` waits for them. */
+    private readonly running;
+    /** Ends at `close()`, with the lease of every session; a new one follows when the shutdown is done. */
+    private life;
+    private shutdown?;
+    private readonly shutdownWaitMs;
+    private readonly writeBackWaitMs;
+    /** Last save per auth profile id, for `runtime.status`. */
+    private readonly lastWriteBack;
     /** Per-session exploration journals (see src/journal.ts). Released with the session, never written to disk. */
     private readonly journals;
     /** How many sessions may hold a context+page at once before LRU eviction. */
@@ -386,6 +429,8 @@ export declare class BrowserService {
         before: Record<string, unknown>;
         after: Record<string, unknown>;
     }>;
+    /** Whether a context that holds this login state may no longer have it: removed, moved to another file, or cut to fewer domains. */
+    private profileLost;
     /** The effective policy, where each value comes from, and the newest audit entries. */
     policyReport(opts?: {
         auditLimit?: number;
@@ -437,12 +482,15 @@ export declare class BrowserService {
      * limit, so a read could evict the very page it was trying to describe.
      */
     private peek;
-    /** Close the least-recently-used sessions that exceed the limit. */
+    /**
+     * Close the least-recently-used sessions that exceed the limit, saving a `persistState` login like `target.close` does.
+     * Runs beside the open that caused it; a save that fails is reported by `runtime.status`, not to that other session.
+     */
     private evictSessions;
-    /** Close one session's page+context without persisting its auth state. */
-    private disposeState;
     /** Drop all per-session state after a browser-level failure. */
     private clearActiveState;
+    private closedError;
+    private sessionClosedError;
     private handleBrowserDisconnected;
     private trackBrowser;
     private ensure;
@@ -453,6 +501,7 @@ export declare class BrowserService {
     private launchFailure;
     /** Run `playwright install chromium` from the bundled playwright CLI. */
     installChromium(): Promise<CliResult>;
+    /** `claim` is checked when the site's turn has come, and for every retry: the wait can be long. */
     private navigate;
     /**
      * `newContext()` arguments that do not depend on the login state: the configured viewport, user agent, locale,
@@ -464,8 +513,31 @@ export declare class BrowserService {
      * launch option is set. (Chromium bypasses the proxy for loopback hosts regardless; that is the browser's rule.)
      */
     private contextCreationOptions;
+    /**
+     * A context with the login state and rule pack the options resolve to. Without a `url` (a page opened blank) there is
+     * no host to check the profile against: its state is loaded all the same, still cut to its domains, and the first
+     * navigation through the service checks the host. It is created for `lease`, which is checked after every wait, as is
+     * whether the profile is still what it was; a context that exists by then is closed.
+     */
     private transientContext;
-    private persistAndClose;
+    /** The page of a one-off context. */
+    private firstPage;
+    /**
+     * End a context, once: save the login state if it holds one (see {@link save}), then close it. A failed save rejects, so
+     * it is never reported as success; the context is closed all the same.
+     */
+    private endContext;
+    /**
+     * Merge what a `persistState` context changed into the state file (see auth-state.ts). A failure leaves the file as it
+     * was. Settles when the state is saved, which is all that other openings and `close()` have to wait for.
+     *
+     * Each save has its own lease: once `close()` has given it up and said so, it must not write, retry or report.
+     */
+    private save;
+    /** Record a login state that was not saved. `reason` is ours: never a browser or file system message, which may hold paths or values. */
+    private saveFailed;
+    /** Wait (bounded) for login states being saved to one file. Says whether there was anything to wait for. */
+    private savesSettled;
     render(url: string, rules: readonly RenderRule[], opts?: {
         signal?: AbortSignal;
         maxChars?: number;
@@ -530,6 +602,21 @@ export declare class BrowserService {
         inputs?: Record<string, string>;
     }): Promise<ScriptRunResult>;
     /**
+     * Run a call that opens or navigates on a session. Such calls take turns, until their page has settled: two at a time
+     * would interrupt each other's navigation and read each other's page. A queued call must not enter the queue itself.
+     *
+     * The call belongs to the session as it is now. When the session is closed, evicted or shut down, the caller hears of
+     * it at once, whatever the call is waiting for; nobody waits for the call itself, so it must check `lease` after every
+     * wait. Its successors have a new lease and a new queue, and do not wait for it either.
+     */
+    private inSession;
+    /**
+     * `work` gets a lease of its own, which ends with the session's or when `signal` cancels this call. A call that is
+     * cancelled while it waits for its turn leaves at once and does nothing; the calls behind it still wait for those in
+     * front of it.
+     */
+    private queued;
+    /**
      * Return the calling session's live page, creating one when needed.
      *
      * `session` is the key from {@link sessionKeyFor}. Every read and write below
@@ -537,13 +624,23 @@ export declare class BrowserService {
      * or mutating another's page, cookies, console or network log.
      */
     private ensureActivePage;
+    private ensurePage;
+    /** Navigate a session's page and let it settle, rule steps included. `landed` runs before any rule does. */
+    private load;
     /**
      * {@link ensureActivePage} plus what it had to do to the session's context. `context` carries the per-call creation
      * options of `target.open`: an option the call leaves out keeps what the live context has (a context is only
      * rebuilt for a value that is different, never because a later call said nothing), and a new context starts from
      * the configured defaults. `rebuilt` names what differed when a live page was closed to make room for the new context.
+     *
+     * `authProfile` and `rulePack` follow the same rule, within their domains: left out, a live context keeps its own. When
+     * the one in use does not cover `targetUrl` it is left behind (`dropped` says so): the page opens in a new context
+     * that resolves like a first open, so a login state never reaches a host outside its `allowedDomains`. `hosts` are
+     * further hosts the caller is going to visit (a recipe's goto steps): what is carried over must cover them too.
+     *
+     * Runs inside {@link inSession}, which supplies `state` and `lease`.
      */
-    private ensurePage;
+    private ensurePageIn;
     /**
      * Add a page to the session's list and wire its capture and close handling.
      * Idempotent: the context 'page' event and the explicit call both land here.
@@ -571,71 +668,63 @@ export declare class BrowserService {
         authProfile?: string;
         rulePack?: string;
         capture?: readonly ('console' | 'network')[];
-        session?: string;
-    } & CallContextInput): Promise<InteractiveState>;
+    } & CallOptions & CallContextInput): Promise<InteractiveState>;
     click(target: BrowserTarget, opts?: {
         expectGeneration?: number;
         timeoutMs?: number;
         waitMs?: number;
-        session?: string;
-    }): Promise<InteractiveState>;
+    } & CallOptions): Promise<InteractiveState>;
     type(target: BrowserTarget, text: string, opts?: {
         expectGeneration?: number;
         timeoutMs?: number;
-        session?: string;
-    }): Promise<InteractiveState>;
+    } & CallOptions): Promise<InteractiveState>;
     /** Type key by key (pressSequentially), so per-key handlers fire; unlike `type`, which replaces the whole value. */
     typeKeys(target: BrowserTarget, text: string, opts?: {
         expectGeneration?: number;
         delayMs?: number;
         timeoutMs?: number;
-        session?: string;
-    }): Promise<InteractiveState>;
+    } & CallOptions): Promise<InteractiveState>;
     clear(target: BrowserTarget, opts?: {
         expectGeneration?: number;
         timeoutMs?: number;
-        session?: string;
-    }): Promise<InteractiveState>;
+    } & CallOptions): Promise<InteractiveState>;
     wait(target: BrowserTarget | undefined, opts?: {
         urlPattern?: string;
         networkIdle?: boolean;
         timeMs?: number;
         state?: 'visible' | 'hidden' | 'attached' | 'detached';
         timeoutMs?: number;
-        session?: string;
-    }): Promise<InteractiveState>;
+    } & CallOptions): Promise<InteractiveState>;
     press(target: BrowserTarget | undefined, key: string, opts?: {
         expectGeneration?: number;
         timeoutMs?: number;
-        session?: string;
-    }): Promise<InteractiveState>;
+    } & CallOptions): Promise<InteractiveState>;
     select(target: BrowserTarget, values: readonly string[], opts?: {
         expectGeneration?: number;
         timeoutMs?: number;
-        session?: string;
-    }): Promise<InteractiveState>;
+    } & CallOptions): Promise<InteractiveState>;
     check(target: BrowserTarget, checked?: boolean, opts?: {
         expectGeneration?: number;
         timeoutMs?: number;
-        session?: string;
-    }): Promise<InteractiveState>;
+    } & CallOptions): Promise<InteractiveState>;
     hover(target: BrowserTarget, opts?: {
         expectGeneration?: number;
         timeoutMs?: number;
         waitMs?: number;
-        session?: string;
-    }): Promise<InteractiveState>;
+    } & CallOptions): Promise<InteractiveState>;
     setFiles(target: BrowserTarget, files: readonly string[], opts?: {
         expectGeneration?: number;
         timeoutMs?: number;
-        session?: string;
-    }): Promise<FileUploadResult>;
-    /** `expectOrigin`: run only in a document of exactly this origin; throws {@link OriginChangedError} and runs nothing otherwise. */
+    } & CallOptions): Promise<FileUploadResult>;
+    /**
+     * `expectOrigin`: run only in a document of exactly this origin, in `expectPage` (default: the page this session has
+     * now); throws {@link OriginChangedError} and runs nothing otherwise.
+     */
     evaluate(expression: string, opts?: {
         timeoutMs?: number;
-        session?: string;
         expectOrigin?: string;
-    }): Promise<EvaluateResult>;
+        expectPage?: unknown;
+    } & CallOptions): Promise<EvaluateResult>;
     /**
      * The pages this session holds: the one it opened plus any popup that page
      * (or a later one) opened in the same context. Pure query: it never creates
@@ -661,11 +750,8 @@ export declare class BrowserService {
     scroll(deltaY: number, opts?: {
         expectGeneration?: number;
         waitMs?: number;
-        session?: string;
-    }): Promise<InteractiveState>;
-    read(opts?: {
-        session?: string;
-    }): Promise<InteractiveState>;
+    } & CallOptions): Promise<InteractiveState>;
+    read(opts?: CallOptions): Promise<InteractiveState>;
     /**
      * Run a read of the page. If the page navigates under it ("Execution context was destroyed"), the read is
      * tried once more on the new document; if that fails the same way the page is still moving, which is a
@@ -685,8 +771,7 @@ export declare class BrowserService {
         maxBytes?: number;
         includeValues?: boolean;
         timeoutMs?: number;
-        session?: string;
-    }): Promise<Record<string, unknown>>;
+    } & CallOptions): Promise<Record<string, unknown>>;
     private observeOnce;
     private pushDownload;
     private failedDownload;
@@ -737,9 +822,7 @@ export declare class BrowserService {
         enabled: boolean;
         records: BrowserRequestRecord[];
     };
-    screenshot(options?: BrowserScreenshotOptions & {
-        session?: string;
-    }): Promise<{
+    screenshot(options?: BrowserScreenshotOptions & CallOptions): Promise<{
         path: string;
     }>;
     /**
@@ -775,6 +858,9 @@ export declare class BrowserService {
     }): Promise<RecipeServiceResult>;
     /** A recipe in its own context: nothing of the caller's session (page, cookies, storage, journal) is shared or changed. */
     private isolatedRecipe;
+    /** Throws when the login state or the rule pack of a session's context may not be used on a URL. */
+    private assertContextCovers;
+    private startRecipe;
     private runRecipeOn;
     /**
      * Close one session's page.
@@ -785,8 +871,15 @@ export declare class BrowserService {
      * behaviour for those consumers.
      */
     closePage(session?: SessionState): Promise<void>;
+    /** Empty the bucket and end its context. The caller decides what becomes of the calls that use the session. */
+    private releasePage;
     status(opts?: {
         session?: string;
     }): Promise<BrowserStatus>;
+    /**
+     * Close every session (saving `persistState` logins) and the browser. Work that is still being set up is cancelled.
+     * Rejects when a login state was not saved, after everything has been closed. The service can be used again afterwards.
+     */
     close(): Promise<void>;
+    private shutDown;
 }

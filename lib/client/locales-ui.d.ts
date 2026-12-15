@@ -180,7 +180,7 @@ export declare const zhUi: {
     readonly authDomainPrivate: "内网域名需要先开启“允许内网域名”才能由 agent 使用；这里作为你自己的配置可以填写。";
     readonly authPersist: "自动保存登录态";
     readonly authPersistHint: "页面关闭后把 cookie 写回状态文件。";
-    readonly authPersistHelp: "关闭（默认）：状态文件只读，必须事先存在。开启：关闭临时 context 时把最新的 cookie 与 localStorage 写回文件，文件可以先不存在。";
+    readonly authPersistHelp: "关闭（默认）：状态文件只读，必须事先存在。开启：context 关闭时把 cookie 与 localStorage 的变化合并回文件（上一版留作 .bak），文件可以先不存在。文件是明文凭据。";
     readonly authPath: "状态文件";
     readonly authPathHint: "只读。";
     readonly authPathRule: "规则：新建的 profile 保存为 <登录态目录>/<名称>.json；已有的 profile 保持原路径不变。内容是 Playwright storageState，不要提交到仓库。";

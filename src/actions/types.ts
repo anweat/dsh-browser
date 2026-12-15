@@ -79,6 +79,8 @@ export interface ActionContext {
   /** The Host agent identity, for the few operations keyed on the agent itself. */
   agent: unknown
   signal: AbortSignal
+  /** When the action's deadline passes (epoch ms); set by the dispatcher. */
+  deadlineAt?: number
   /** Present in the DSH plugin only; a standalone host has no per-action prompt to skip. */
   autoApproval?: AutoApproval
   /** Set when this call was approved automatically: the script may only run on this origin. */

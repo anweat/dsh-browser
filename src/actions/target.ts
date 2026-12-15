@@ -1,6 +1,7 @@
 /** `target` group: open, close, and list this session's page. @module dsh-browser/actions/target */
 
 import type { ActionDef } from './types.ts'
+import { callOf } from './shared.ts'
 
 export const TARGET_ACTIONS: ActionDef[] = [
   {
@@ -11,8 +12,8 @@ export const TARGET_ACTIONS: ActionDef[] = [
     params: {
       url: { type: 'string', required: true, description: 'The HTTP(S) URL to open.' },
       waitMs: { type: 'number', description: 'Extra settle time in ms after load.' },
-      authProfile: { type: 'string', description: 'Named, domain-scoped auth profile from dsh-browser config.' },
-      rulePack: { type: 'string', description: 'Named, domain-scoped enhancement rule pack.' },
+      authProfile: { type: 'string', description: 'Named, domain-scoped auth profile from dsh-browser config. Left out: the context keeps its own where that covers the URL.' },
+      rulePack: { type: 'string', description: 'Named, domain-scoped enhancement rule pack. Left out: kept like authProfile.' },
       capture: { type: 'array', items: { type: 'string', enum: ['console', 'network'] }, description: 'In-memory capture channels for this navigation.' },
       viewport: { type: 'object', additionalProperties: false, description: 'Viewport size in CSS pixels (width 200-7680, height 200-4320).', properties: { width: { type: 'number', required: true }, height: { type: 'number', required: true } } },
       userAgent: { type: 'string', description: 'User agent for this session\'s context. Asks for approval.' },
@@ -33,7 +34,7 @@ export const TARGET_ACTIONS: ActionDef[] = [
         ...args.locale !== undefined ? { locale: args.locale } : {},
         ...args.timezoneId !== undefined ? { timezoneId: args.timezoneId } : {},
         ...args.proxyServer !== undefined ? { proxyServer: args.proxyServer } : {},
-        session: ctx.session,
+        ...callOf(ctx),
       })
     },
   },
