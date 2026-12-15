@@ -21,7 +21,7 @@ Security boundaries and the September 2026 review are in [AUDIT.md](https://gith
 
 | Plugin | DSH | Peer ranges |
 |---|---|---|
-| `0.3.1` (current), `0.3.0` | the 0.3.0 line from `0.3.0-rc.1` (tested on 0.3.0-rc.1; later rcs and the 0.3.0 final release are admitted on the strength of rc.1 and have not been run); the host itself needs Node.js `^24.22.3 \|\| >=26.13.1` | `engines.dsh` and the DSH package peers are both `>=0.3.0-rc.1 <0.3.1-0` (`engines.dsh` is declared from 0.3.1; a 0.3.0 host reads only that); `@deepseek-ai/cordis` `~4.2.0`; `@deepseek-ai/schemastery` `>=3.20.0 <4` |
+| `0.3.2` (current), `0.3.1`, `0.3.0` | the 0.3.0 line from `0.3.0-rc.1` (tested on 0.3.0-rc.1; later rcs and the 0.3.0 final release are admitted on the strength of rc.1 and have not been run); the host itself needs Node.js `^24.22.3 \|\| >=26.13.1` | `engines.dsh` and the DSH package peers are both `>=0.3.0-rc.1 <0.3.1-0` (`engines.dsh` is declared from 0.3.1; a 0.3.0 host reads only that); `@deepseek-ai/cordis` `~4.2.0`; `@deepseek-ai/schemastery` `>=3.20.0 <4` |
 | `0.2.3` (pin this on 0.2.x-line hosts) | `0.2.0-rc.2`, `0.2.1-rc.2` to `rc.5`, and the 0.2.2 line from `0.2.2-rc.1` | DSH packages `>=0.2.0-rc.2 <0.2.1-0 \|\| >=0.2.1-rc.2 <0.2.2-0 \|\| >=0.2.2-rc.1 <0.2.3-0`; `@deepseek-ai/cordis` `~4.0.4 \|\| ~4.1.0` |
 | `0.1.17` (pin this on 0.1.7-line hosts) | `dsh-v0.1.7-rc.2` | the older `browser_*` tool set |
 
@@ -32,6 +32,8 @@ Host versions outside these ranges are not verified. Older versions and upgrade 
 **DSH CLI** (using the `web` profile as an example):
 
 ```bash
+dsh plugin --profile web add @anweat/dsh-browser@0.3.2
+# On a DSH 0.2.x host, pin 0.2.3 instead:
 dsh plugin --profile web add @anweat/dsh-browser@0.2.3
 # On a host of the 0.1.7 line (dsh-v0.1.7-rc.2), pin 0.1.17 instead:
 dsh plugin --profile web add @anweat/dsh-browser@0.1.17
@@ -42,7 +44,7 @@ dsh --profile web
 **DSH Desktop**: the Desktop profile is owned by the application, and the CLI refuses it (`profile "desktop" is managed exclusively by the Electron application`). Install from inside the app:
 
 1. Open the **Plugins** page and click **Add plugin**.
-2. Enter the package name, optionally with a version: the same text that follows `dsh plugin add`, for example `@anweat/dsh-browser@0.2.3`.
+2. Enter the package name, optionally with a version: the same text that follows `dsh plugin add`, for example `@anweat/dsh-browser@0.3.2`.
 3. The dialog also lets you choose a **Registry**. A mirror (for example npmmirror in China) can lag the official registry by minutes to hours; if the new version cannot be found, switch the Registry to `https://registry.npmjs.org`.
 4. Click **Install**, then restart when the app asks.
 
@@ -52,7 +54,7 @@ Upgrading a third-party plugin means uninstalling it and installing it again.
 
 ```bash
 dsh plugin --profile web add ./dsh-browser            # a local checkout
-pnpm pack && dsh plugin --profile web add ./anweat-dsh-browser-0.2.3.tgz
+pnpm pack && dsh plugin --profile web add ./anweat-dsh-browser-0.3.2.tgz
 ```
 
 A local source checkout may carry a different version number than the published one; align the versions in the profile's `pnpm-workspace.yaml` and install again. With pnpm 11, `dsh plugin add` should succeed with exit code 0; editing the profile's `package.json` by hand is only a troubleshooting step.

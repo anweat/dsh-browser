@@ -1,6 +1,6 @@
 # 发布与构建
 
-> 适用版本：`@anweat/dsh-browser` 0.2.2 ｜ [返回 README](../../README.md)
+> 适用版本：`@anweat/dsh-browser` 0.3.2 ｜ [返回 README](../../README.md)
 
 需要 Node `^22.19 || >=24` 和 pnpm 11（`packageManager` 字段锁定 `pnpm@11.7.0`）。
 

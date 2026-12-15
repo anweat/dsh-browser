@@ -15,9 +15,24 @@ dsh plugin --profile <name> add @anweat/dsh-browser@<版本>
 
 DSH Desktop 上的升级方式见 [README 的 Desktop 安装](README.md#安装)。
 
-## 未发布
+## 0.3.2（2026-12-16）
 
-**登录态不再丢失**（issue #61 的第 1–5、7–9 条）。配置键不变；`runtime.status` 的 `authProfiles[]` 多了可选的 `writeBack`。
+**摘要**：0.3.2 修复登录态丢失（[#61](https://github.com/anweat/dsh-browser/issues/61) 的第 1–5、7–9 条）：多个会话共用一个登录档案、会话被挤掉、打开中途被关闭时，保存的登录不再被覆盖或丢掉。另外给 `script.evaluate` 加了两种可选的自动放行（[#60](https://github.com/anweat/dsh-browser/issues/60)），**都默认关闭**。支持的宿主与 0.3.1 相同，原有配置键不变。**谁应该升级**：用 `authProfiles` 加 `persistState` 的用户；其他用户按需升级。**升级前请先看下面的“行为变化”**。
+
+**兼容**：与 0.3.1 相同，DSH `0.3.0-rc.1` 起的 0.3.0 线。`engines.dsh` 与受管 DSH peer 仍是 `>=0.3.0-rc.1 <0.3.1-0`，Cordis `~4.2.0`，schemastery `>=3.20.0 <4`，`engines.node` 不变。`runtime.status` 的 `authProfiles[]` 多了可选的 `writeBack`；新增配置键 `evaluateGrants`、`autoReview`，不写就不生效。
+
+**行为变化（升级前先看）**：
+
+| 场景 | 0.3.1 | 0.3.2 |
+|---|---|---|
+| 在网页上退出登录 | 关闭时保存的登录文件跟着清掉 | 不再清掉。要清除，先关掉正在用它的会话，再删除状态文件和它的 `.bak`。例外：退出后站点还留着别的可用 cookie（如统计类）时，退出照常写入，上一版在 `.bak` 里 |
+| 会话已有登录档案，`target.open` 省略 `authProfile` / `rulePack` | 换回 `defaultAuthProfile`（没设就不带登录态），重建 context | 沿用当前的。目标域名不在允许范围内时不带过去，在新 context 里打开 |
+| 设了 `defaultAuthProfile` 但状态文件缺失，首个动作不带网址（如 `observe.read`） | 打开一个没有登录态的空白页 | 报错。先生成状态文件，或去掉 `defaultAuthProfile` |
+| 配方的 `goto` 去登录档案或规则包不允许的域名 | 照常打开 | 这一步失败（`POLICY_DENIED`）。请补全 `allowedDomains` / `matches`，或拆成几个配方 |
+| 同一会话同时发起几次打开 | 并行，互相打断 | 依次执行，后面的要等前面的加载完 |
+| `service.close()`（含 standalone 的 `browser.close()`）时登录态没存上 | 遇到写失败就中断，浏览器可能没关 | 先保存其余会话并关闭浏览器，再抛错。调用方要处理这个错误 |
+
+**改了什么：登录态不再丢失**
 
 - **合并回写**：`persistState` 的 profile 关闭时只把本 context 的变化合并进文件，不再用全量状态覆盖。两个会话共用一个 profile 时两边新增的 cookie 都保留；同一项都改过时以后关闭的为准，与谁先写完无关；一方删掉或换掉的 cookie 不会被另一方的旧值写回来；文件里的过期 cookie、其他域名的条目和 IndexedDB 保留。
 - **逐出也保存**：超过 `maxSessions` 被关闭的会话先保存登录态。不拖慢新会话；写失败不影响它，结果在 `runtime.status` 里。马上重开同一个 profile 会等上一份写完（最多 5 秒）。
@@ -31,11 +46,25 @@ DSH Desktop 上的升级方式见 [README 的 Desktop 安装](README.md#安装)�
 - **错误信息**：登录态文件缺失、损坏或写不进去的报错不再带文件路径和内容。
 - **文档**：[登录态复用](docs/guide/login-and-opencli.md)补上回写规则、存了哪些存储、过期 cookie、父域 cookie 的代价、明文凭据、`defaultAuthProfile` 的作用范围；[配置参考](docs/guide/configuration.md#保存后何时生效)写明运行中改 `cordis.patch.yml` 的后果。
 
-**测试**：新增 `test/auth-state.test.ts`（合并规则）和 `test/login-state.test.ts`（真实无头浏览器 + 本机夹具 + 人造 cookie）。
-
-**`script.evaluate` 的自动放行**
+**改了什么：`script.evaluate` 的自动放行**
 
 - **两种方式**（[#60](https://github.com/anweat/dsh-browser/issues/60)），都默认关闭，不配置时行为不变，只能在配置文件里改。`evaluateGrants` 按“DSH 会话 id + 网站 origin”严格匹配；`autoReview` 在询问前经 DSH 的 `llm` 服务让会话正在用的模型判断网站与任务是否相关、是否必要，只有明确通过才放行。`read-only` 和审批策略 `never` 的拒绝不受影响。放行绑定到检查时的 origin，放行只对开始检查时的那个页面有效，页面跳走或被换掉就不执行；审查期间换上登录档案也改为询问。决定记在 `auto-approval.jsonl`，`inspect.policy` 的 `autoApproval` 显示生效项。**风险**：放行等于允许脚本以登录身份在该网站操作；`autoReview` 额外消耗模型额度，判断可能出错，并会把脚本全文和你在会话里发的消息（只去掉网址的账号、查询参数和片段）发给会话当前的模型，不会全部脱敏。用法与动作范围见 [docs/guide/automation-modes.md](docs/guide/automation-modes.md#让-scriptevaluate-少问几次默认关闭)。
+
+**已知限制**：
+
+- `act.*` 定位元素期间，同一会话的另一次打开可能换掉文档，动作会落到新文档里匹配的元素上；旧版就有。DSH 里同一个 agent 的调用逐个执行；自己并发调用 `browser` 服务或 standalone 入口的宿主，要自行串行发起有副作用的操作和导航。
+- 登录文件没有跨进程的锁。多个进程共用一个状态文件、又在同一瞬间写时，仍可能丢一方的变化。
+- `persistState` 只在 context 关闭时写盘，浏览器崩溃或进程被杀时，上次写盘之后的变化会丢。
+- 弹窗点自己的关闭按钮时，点击偶尔会报 `TARGET_CLOSED`，弹窗其实已经关掉；旧版就有。
+- 没有验证：Windows、真实站点的登录、真实 DSH 桌面端（Electron），以及登录态改动在真实 DSH 宿主里的热重载和与 dsh-web-search-pro 的联调。0.3.0 的后续 rc 与正式版仍靠 rc.1 的验证放行。
+
+**升级**：0.3.0 宿主上 `dsh plugin --profile <name> add @anweat/dsh-browser@0.3.2`，然后完整重启 profile。不需要改配置，也不需要转换登录文件；按上面的“行为变化”检查一遍用到的档案和配方。
+
+**测试**：新增 `test/auth-state.test.ts`（合并规则）、`test/login-state.test.ts`（真实无头浏览器 + 本机夹具 + 人造 cookie）、`test/auto-approval.test.ts` 和 `test/e2e/auto-approval.test.ts`（真实的 `dsh-tools` 管线和浏览器，审批与模型服务是替身）。
+
+**验证**：`pnpm run verify`（588 项单测）与 `pnpm run test:e2e`（111 项）在 Node 22.24.0 和 24.24.0 上通过（macOS）；`pnpm pack` 出的包在空目录里装上，纯 Node 下 standalone 入口的 `browser_index`、`target.open`、`observe.read`、`target.close` 都正常。
+
+**`autoReview` 的真实模型实测（小样本）**：隔离的无界面 DSH 0.3.0-rc.1，`deepseek/deepseek-v4.1-flash`，温度 0，11 个场景各 3 次，33 次都符合事先写下的预期。这 33 次跑在开发中的提交 c989e6f 上；之后修了审查时限，修复后的 9d32b2d 只复查了 2 次（相关场景放行、无关场景询问），没有完整重跑；合并登录态改动（#62）之后没有再用真实模型测过。样本很小，只用了一个模型和编造的网页，**不能当作准确率**。
 
 ## 0.3.1
 
