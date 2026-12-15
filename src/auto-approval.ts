@@ -16,7 +16,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { BrowserPolicyDecision } from './approval-policy.ts'
 import { httpOrigin, type AutoReviewPolicy, type EvaluateGrant } from './auto-approval-config.ts'
-import { MAX_TASK_CHARS, REVIEW_FAILURES, REVIEW_REASONS, review, userTask, type ReviewLlm, type ReviewResult, type ReviewSession } from './auto-review.ts'
+import { MAX_TASK_CHARS, REVIEW_FAILURES, REVIEW_REASONS, ReviewDeadline, review, userTask, type ReviewLlm, type ReviewResult, type ReviewSession } from './auto-review.ts'
 
 /** The only action either way covers. */
 export const AUTO_APPROVED_ACTION = 'script.evaluate'
@@ -68,6 +68,8 @@ const HELD_BACK = [
 ]
 
 const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex')
+
+const failed = (reason: Exclude<ReviewResult['reason'], 'needed_for_task'>) => ({ result: { pass: false as const, reason }, reused: false })
 
 function sessionIdOf(agent: unknown): string | undefined {
   const live = agent as { session?: { id?: unknown }; id?: unknown } | undefined
@@ -138,23 +140,28 @@ export class AutoApproval {
   }
 
   private async reviewed(exec: PendingCall, session: string, origin: string, action: string, script: string): Promise<{ result: ReviewResult; reused: boolean }> {
-    const fail = (reason: Exclude<ReviewResult['reason'], 'needed_for_task'>) => ({ result: { pass: false as const, reason }, reused: false })
     const live = (exec.agent as { session?: ReviewSession } | undefined)?.session
     const llm = this.deps.llm()
-    if (!llm || !live) return fail('no_model')
+    if (!llm || !live) return failed('no_model')
+    const { timeoutMs, reuseMs } = this.deps.autoReview
+    // Started before the session log is read: the read and the model call share the limit, and a cancel ends either.
+    const deadline = new ReviewDeadline(timeoutMs, exec.signal ? [exec.signal, this.lifecycle.signal] : [this.lifecycle.signal])
+    try { return await this.reviewWithin(deadline, llm, live, { session, origin, action, script, reuseMs }) } finally { deadline.release() }
+  }
+
+  private async reviewWithin(deadline: ReviewDeadline, llm: ReviewLlm, live: ReviewSession, call: { session: string; origin: string; action: string; script: string; reuseMs: number }): Promise<{ result: ReviewResult; reused: boolean }> {
+    const { session, origin, action, script, reuseMs } = call
     let task: string[] | undefined
-    try { task = await userTask(live) } catch { return fail('error') }
-    if (!task) return fail('no_task')
-    if (task.reduce((sum, text) => sum + text.length, 0) > MAX_TASK_CHARS) return fail('task_too_long')
+    try { task = await deadline.race(userTask(live)) } catch { return failed(deadline.stopped() ?? 'error') }
+    if (!task) return failed('no_task')
+    if (task.reduce((sum, text) => sum + text.length, 0) > MAX_TASK_CHARS) return failed('task_too_long')
 
     // The script and the user's messages are part of the key: a changed script, or anything new the user says, is reviewed again.
     const key = JSON.stringify([session, origin, action, sha256(script), sha256(JSON.stringify(task))])
     const now = this.deps.now ?? Date.now
     if ((this.passed.get(key) ?? 0) > now()) return { result: { pass: true, reason: 'needed_for_task' }, reused: true }
     this.passed.delete(key)
-    const { timeoutMs, reuseMs } = this.deps.autoReview
-    const signal = exec.signal ? AbortSignal.any([exec.signal, this.lifecycle.signal]) : this.lifecycle.signal
-    const result = await review({ llm, session: live, task, action, origin, script, timeoutMs, signal })
+    const result = await review({ llm, session: live, task, action, origin, script, deadline })
     if (result.pass && reuseMs > 0) {
       this.passed.set(key, now() + reuseMs)
       if (this.passed.size > MAX_REUSE_ENTRIES) this.passed.delete(this.passed.keys().next().value!)

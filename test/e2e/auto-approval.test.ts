@@ -155,6 +155,41 @@ describe('automatic approval of script.evaluate in the real tool pipeline', { sk
     assert.match(no.asked[0]!, /Not approved automatically: the reviewer's answer was not in the required form$/)
   })
 
+  it('only the top page counts: a frame of another origin is neither what is approved nor within reach', async () => {
+    const a = await site()
+    const b = await site()
+    const open = async (config: Record<string, unknown>) => {
+      const instance = await host(config)
+      await instance.action('target.open', { url: `${a.base}/index.html` })
+      const page: any = instance.browser.sessionState({ id: S })!.page
+      await page.evaluate((src: string) => new Promise<void>(resolve => {
+        const frame = document.createElement('iframe')
+        frame.id = 'foreign'
+        frame.onload = () => resolve()
+        frame.src = src
+        document.body.append(frame)
+      }), `${b.base}/index.html`)
+      assert.ok(page.frames().some((frame: any) => frame.url().startsWith(b.base)), 'the foreign frame is loaded')
+      return instance
+    }
+    const probe = `(() => { const frame = document.querySelector('#foreign'); let read = 'blocked'; try { read = frame.contentWindow.document.title } catch {} return { origin: location.origin, top: window === window.top, document: frame.contentDocument, read } })()`
+    const inTop = { origin: a.base, top: true, document: null, read: 'blocked' }
+
+    const top = await open({ evaluateGrants: [{ session: S, origin: a.base }] })
+    assert.deepEqual(value(await top.action('script.evaluate', { expression: probe })), inTop)
+    assert.equal(top.asked.length, 0, 'the top page is the granted origin')
+    assert.deepEqual(top.log().map(entry => entry.origin), [a.base])
+
+    const framed = await open({ evaluateGrants: [{ session: S, origin: b.base }] })
+    assert.deepEqual(value(await framed.action('script.evaluate', { expression: probe })), inTop)
+    assert.equal(framed.asked.length, 1, 'a grant for the frame\'s origin does not cover the page around it')
+    assert.deepEqual(framed.log(), [])
+
+    const reviewed = await open({ autoReview: { enabled: true } })
+    assert.deepEqual(value(await reviewed.action('script.evaluate', { expression: probe })), inTop)
+    assert.equal(JSON.parse(reviewed.reviews[0].messages[0].content[0].text).targetOrigin, a.base)
+  })
+
   it('a page that leaves the origin between the check and the run is not scripted', async () => {
     const a = await site()
     const b = await site()

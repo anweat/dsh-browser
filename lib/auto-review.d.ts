@@ -69,6 +69,27 @@ export declare function userTask(session: ReviewSession): Promise<string[] | und
 export declare function stripUrls(text: string): string;
 /** Parse the reviewer's answer. Undefined unless it is exactly the documented object; a repeated member is refused too. */
 export declare function parseReview(text: string): ReviewResult | undefined;
+/**
+ * The one time limit of a review, started before anything is awaited: reading the session log and the model call share
+ * it. It ends by timeout, by a cancelled call or by the plugin being disposed, and once ended it stays ended.
+ */
+export declare class ReviewDeadline {
+    private readonly cancels;
+    private readonly controller;
+    private readonly endsAt;
+    private readonly timer;
+    private readonly cancelled;
+    private ended;
+    constructor(timeoutMs: number, cancels: readonly AbortSignal[]);
+    get signal(): AbortSignal;
+    /** Why the review must stop; undefined while it may go on. Reads the clock too: work that blocked the process can finish before the timer fires. */
+    stopped(): 'timeout' | 'cancelled' | undefined;
+    /** The result of `work`, or a rejection as soon as the limit is reached. `work` need not know the signal; what it brings later is dropped. */
+    race<T>(work: Promise<T>): Promise<T>;
+    /** Release the timer and the listeners. */
+    release(): void;
+    private stop;
+}
 export interface ReviewRequest {
     llm: ReviewLlm;
     session: ReviewSession;
@@ -76,8 +97,7 @@ export interface ReviewRequest {
     action: string;
     origin: string;
     script: string;
-    timeoutMs: number;
-    signal: AbortSignal;
+    deadline: ReviewDeadline;
 }
 /** Run one review. Never throws: whatever goes wrong is a result that does not pass. */
 export declare function review(request: ReviewRequest): Promise<ReviewResult>;

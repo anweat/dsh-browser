@@ -69,6 +69,7 @@ export declare class AutoApproval {
     /** What `inspect.policy` shows. Undefined while both ways are off. A session reads other sessions' ids as such, like the policy audit. */
     report(viewer: string): Record<string, unknown> | undefined;
     private reviewed;
+    private reviewWithin;
     private allow;
     private record;
 }

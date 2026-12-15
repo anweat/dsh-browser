@@ -47,8 +47,8 @@ function setup(t: { after(fn: () => void): void }, over: Partial<AutoApprovalDep
     llm: () => ({ stream: options => { requests.push(options); return stream(options) } }),
     ...over,
   })
-  const ask = (expression = 'document.title', agent: unknown = agentOf('S1'), action = 'script.evaluate', mode: 'standard' | 'read-only' = 'standard') => {
-    const exec = { agent, signal: new AbortController().signal }
+  const ask = (expression = 'document.title', agent: unknown = agentOf('S1'), action = 'script.evaluate', mode: 'standard' | 'read-only' = 'standard', signal = new AbortController().signal) => {
+    const exec = { agent, signal }
     const args = action === 'script.evaluate' ? { expression } : { selector: '#go' }
     const decision = browserCallDecision(action, args, mode)
     assert.equal(decision.kind, 'ask')
@@ -330,6 +330,69 @@ test('a pass is reused only for the same session, origin, script and task, and o
   const refused = setup(t, { autoReview: REVIEW_ON }, () => answer(REFUSE))
   await refused.ask(); await refused.ask()
   assert.equal(refused.requests.length, 2, 'a refusal is never remembered')
+})
+
+/** An agent whose session log answers when `read` does. */
+function agentReading(read: () => Promise<unknown[]>) {
+  const agent = agentOf('S1')
+  return { ...agent, session: { ...agent.session, readEvents: read } }
+}
+const HISTORY = [userMessage('Read the prices on shop.example.com')]
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+/** Fails instead of hanging when the call is still waiting after `ms`. */
+const within = <T>(ms: number, call: Promise<T>): Promise<T> => Promise.race([call, sleep(ms).then((): never => { throw new Error(`still waiting after ${ms} ms`) })])
+
+test('a slow history read counts against the time limit, and its late result starts nothing', async t => {
+  const { ask, requests, log } = setup(t, { autoReview: { ...REVIEW_ON, timeoutMs: 100 } })
+  const slow = agentReading(async () => { await sleep(500); return HISTORY })
+  const { result } = await within(400, ask('document.title', slow))
+  assert.match((result as any).reason, /timed out/)
+  await sleep(600)
+  assert.equal(requests.length, 0, 'the late history did not start a model call')
+  assert.deepEqual(log().map(entry => [entry.outcome, entry.reason]), [['asked', 'timeout']])
+  assert.equal((await ask()).result.kind, 'allow')
+  assert.equal(requests.length, 1, 'nothing had been remembered as passed')
+})
+
+test('the history read and the model call share one time limit', async t => {
+  const { ask, requests } = setup(t, { autoReview: { ...REVIEW_ON, timeoutMs: 600 } }, async function* () { await sleep(450); yield* answer(PASS) })
+  const { result } = await ask('document.title', agentReading(async () => { await sleep(300); return HISTORY }))
+  assert.equal(requests.length, 1)
+  assert.match((result as any).reason, /timed out/)
+  await sleep(300)
+  await ask()
+  assert.equal(requests.length, 2, 'the answer that came too late was not remembered')
+})
+
+test('a history read that never returns asks at the time limit', async t => {
+  const { ask, requests } = setup(t, { autoReview: { ...REVIEW_ON, timeoutMs: 100 } })
+  const { result } = await within(1_000, ask('document.title', agentReading(() => new Promise(() => {}))))
+  assert.match((result as any).reason, /timed out/)
+  assert.equal(requests.length, 0)
+})
+
+test('work that blocks the process past the limit does not get a model call', async t => {
+  const { ask, requests } = setup(t, { autoReview: { ...REVIEW_ON, timeoutMs: 50 } })
+  const { result } = await ask('document.title', agentReading(async () => { const end = performance.now() + 80; while (performance.now() < end); return HISTORY }))
+  assert.match((result as any).reason, /timed out/)
+  assert.equal(requests.length, 0)
+})
+
+test('a cancel or dispose during the history read ends the wait at once', async t => {
+  for (const how of ['cancel', 'dispose'] as const) {
+    const { ask, auto, requests } = setup(t, { autoReview: { ...REVIEW_ON, timeoutMs: 5_000 } })
+    const turn = new AbortController()
+    let finish!: (events: unknown[]) => void
+    const call = ask('document.title', agentReading(() => new Promise(resolve => { finish = resolve })), 'script.evaluate', 'standard', turn.signal)
+    await sleep(30)
+    if (how === 'cancel') turn.abort()
+    else auto.dispose()
+    const { result } = await within(300, call)
+    assert.match((result as any).reason, /cancelled/, how)
+    finish(HISTORY)
+    await sleep(50)
+    assert.equal(requests.length, 0, how)
+  }
 })
 
 test('the record is bounded: one older file is kept', async t => {

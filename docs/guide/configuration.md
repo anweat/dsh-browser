@@ -19,7 +19,7 @@
         toolSurface: indexed     # 工具面：indexed（默认）= 只常驻 browser_index + browser_call，约 325 token | flat = 每个动作一个工具，常驻上下文大得多。改后需重启
         # evaluateGrants:        # 预先放行 script.evaluate：指定会话在指定网站不再询问。只能在配置文件里改。默认空。风险：等于允许脚本以登录身份在该网站操作，见 automation-modes.md
         #   - { session: '<DSH 会话 id>', origin: 'https://example.com' } # 会话 id 与 origin（协议 + 主机 + 端口）都要完全一致
-        # autoReview:            # script.evaluate 询问之前先让模型审查，明确通过才放行。只能在配置文件里改。风险：额外消耗模型额度，判断可能出错
+        # autoReview:            # script.evaluate 询问之前先让模型审查，明确通过才放行。只能在配置文件里改。风险：额外消耗模型额度，判断可能出错；脚本全文和用户消息会发给会话当前的模型
         #   enabled: true        # 默认 false
         #   timeoutMs: 30000     # 一次审查最多等多久 1000–120000 毫秒，超时就询问。默认 30000
         #   reuseMs: 600000      # 通过的结论复用多久 0–3600000 毫秒，0 = 每次都审。默认 600000

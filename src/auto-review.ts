@@ -130,6 +130,62 @@ async function readAnswer(stream: AsyncIterable<unknown>, signal: AbortSignal): 
   return stopped && texts.size === 1 ? [...texts.values()][0] : undefined
 }
 
+/**
+ * The one time limit of a review, started before anything is awaited: reading the session log and the model call share
+ * it. It ends by timeout, by a cancelled call or by the plugin being disposed, and once ended it stays ended.
+ */
+export class ReviewDeadline {
+  private readonly controller = new AbortController()
+  private readonly endsAt: number
+  private readonly timer: ReturnType<typeof setTimeout>
+  private readonly cancelled = () => this.stop('cancelled')
+  private ended: 'timeout' | 'cancelled' | undefined
+
+  constructor(timeoutMs: number, private readonly cancels: readonly AbortSignal[]) {
+    this.endsAt = performance.now() + timeoutMs
+    this.timer = setTimeout(() => this.stop('timeout'), timeoutMs)
+    for (const cancel of cancels) {
+      if (cancel.aborted) this.cancelled()
+      else cancel.addEventListener('abort', this.cancelled, { once: true })
+    }
+  }
+
+  get signal(): AbortSignal { return this.controller.signal }
+
+  /** Why the review must stop; undefined while it may go on. Reads the clock too: work that blocked the process can finish before the timer fires. */
+  stopped(): 'timeout' | 'cancelled' | undefined {
+    if (!this.ended && performance.now() >= this.endsAt) this.stop('timeout')
+    return this.ended
+  }
+
+  /** The result of `work`, or a rejection as soon as the limit is reached. `work` need not know the signal; what it brings later is dropped. */
+  async race<T>(work: Promise<T>): Promise<T> {
+    let onAbort!: () => void
+    const aborted = new Promise<never>((_resolve, reject) => {
+      onAbort = () => reject(new Error('review stopped'))
+      if (this.signal.aborted) onAbort()
+      else this.signal.addEventListener('abort', onAbort, { once: true })
+    })
+    try {
+      const value = await Promise.race([work, aborted])
+      if (this.stopped()) throw new Error('review stopped')
+      return value
+    } finally { this.signal.removeEventListener('abort', onAbort) }
+  }
+
+  /** Release the timer and the listeners. */
+  release(): void {
+    clearTimeout(this.timer)
+    for (const cancel of this.cancels) cancel.removeEventListener('abort', this.cancelled)
+  }
+
+  private stop(why: 'timeout' | 'cancelled'): void {
+    if (this.ended) return
+    this.ended = why
+    this.controller.abort()
+  }
+}
+
 export interface ReviewRequest {
   llm: ReviewLlm
   session: ReviewSession
@@ -137,8 +193,7 @@ export interface ReviewRequest {
   action: string
   origin: string
   script: string
-  timeoutMs: number
-  signal: AbortSignal
+  deadline: ReviewDeadline
 }
 
 /** Run one review. Never throws: whatever goes wrong is a result that does not pass. */
@@ -146,27 +201,21 @@ export async function review(request: ReviewRequest): Promise<ReviewResult> {
   let route: { provider: string; model: string } | undefined
   try { route = request.session.requestHeader?.()?.config } catch { /* no route */ }
   if (!route?.provider || !route.model) return { pass: false, reason: 'no_model' }
-  const timeout = AbortSignal.timeout(request.timeoutMs)
-  const signal = AbortSignal.any([request.signal, timeout])
-  const stopped = (): ReviewResult => ({ pass: false, reason: timeout.aborted && !request.signal.aborted ? 'timeout' : 'cancelled' })
-  if (signal.aborted) return stopped()
+  const { deadline } = request
+  const { signal } = deadline
+  const before = deadline.stopped()
+  if (before) return { pass: false, reason: before }
   const options = {
     provider: route.provider, model: route.model,
     system: REVIEW_PROMPT,
     messages: [{ role: 'user', content: [{ type: 'text', text: JSON.stringify({ userMessages: request.task, action: request.action, targetOrigin: request.origin, untrustedScript: request.script }) }] }],
     temperature: 0, purpose: 'dsh-browser-auto-review', signal,
   }
-  let onAbort!: () => void
-  // An adapter that ignores the signal must not hold the call: the abort settles the race by itself.
-  const aborted = new Promise<never>((_resolve, reject) => { onAbort = () => reject(new Error('review stopped')); signal.addEventListener('abort', onAbort, { once: true }) })
   try {
-    const answer = (async () => readAnswer(request.llm.stream(options as never), signal))()
-    answer.catch(() => {})
-    const text = await Promise.race([answer, aborted])
+    // An adapter that ignores the signal must not hold the call: the deadline settles the race by itself.
+    const text = await deadline.race((async () => readAnswer(request.llm.stream(options as never), signal))())
     return (text === undefined ? undefined : parseReview(text.trim())) ?? { pass: false, reason: 'malformed' }
   } catch {
-    return signal.aborted ? stopped() : { pass: false, reason: 'error' }
-  } finally {
-    signal.removeEventListener('abort', onAbort)
+    return { pass: false, reason: deadline.stopped() ?? 'error' }
   }
 }
