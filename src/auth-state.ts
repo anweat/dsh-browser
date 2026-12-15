@@ -22,6 +22,14 @@ export interface StorageState { cookies: StorageCookie[]; origins: StorageOrigin
 /** `kept`: the context had no usable cookie left, or the merge would have left none, so the file's cookies were kept. */
 export type WriteBackOutcome = 'written' | 'unchanged' | 'kept'
 
+/**
+ * Who changed an entry last, for saves of one file that overlap: per entry, the turn of the save that last changed
+ * (or deleted) its value, and of the one that last renewed it without changing the value (a cookie's expiry).
+ */
+export type SaveLedger = Map<string, { changed: number; renewed: number }>
+/** One save's place: contexts that ended later have a higher `order`. */
+export interface SaveTurn { order: number; ledger: SaveLedger }
+
 interface Change<T> { key: string; before?: T; after?: T }
 export interface StateDelta { cookies: Change<StorageCookie>[]; origins: { origin: string; entries: Change<string>[] }[] }
 
@@ -120,27 +128,40 @@ export function computeDelta(baseline: StorageState, current: StorageState, now 
  * or an update that left the value alone (a renewed expiry), only applies while the file still holds the value the context
  * started from: otherwise another session has replaced or deleted that entry since, and that newer fact stands.
  *
- * `yields`: a context that ended later has been saved already, so its values are the newer ones. Then a received value
- * too only applies where nobody else has changed the entry (`gone`: an entry that is there but no longer counts).
+ * A save can land after that of a context that ended later. Whatever that one changed in an entry is the newer fact, so
+ * `turn` keeps this save off that entry, and only that one. `done` gets the entries this save did change, under `scope`.
  */
-function merge<T>(current: Map<string, T>, delta: readonly Change<T>[], valueOf: (entry: T) => string, yields: boolean, gone: (entry: T) => boolean = () => false): void {
+function merge<T>(current: Map<string, T>, delta: readonly Change<T>[], valueOf: (entry: T) => string, turn: SaveTurn | undefined, scope: string, done: Applied[]): void {
   for (const { key, before, after } of delta) {
     const now = current.get(key)
+    const entry = JSON.stringify([scope, key])
+    const renewal = before !== undefined && after !== undefined && valueOf(after) === valueOf(before)
+    const last = turn?.ledger.get(entry)
+    if (last && (last.changed > turn!.order || (renewal && last.renewed > turn!.order))) continue
     const untouched = before !== undefined && now !== undefined && valueOf(now) === valueOf(before)
-    if (after === undefined) { if (untouched) current.delete(key) }
-    else if (untouched || (yields ? before === undefined && (now === undefined || gone(now)) : before === undefined || valueOf(after) !== valueOf(before))) current.set(key, after)
+    if (after === undefined) {
+      // An entry that is gone already is as this save wants it: an older value must not bring it back either.
+      if (now !== undefined && !untouched) continue
+      current.delete(key)
+    } else {
+      if (renewal && !untouched) continue
+      current.set(key, after)
+    }
+    done.push({ entry, renewal })
   }
 }
 
+interface Applied { entry: string; renewal: boolean }
+
 /** The file's content with a delta merged in; everything the delta does not name (other domains, expired cookies, IndexedDB) is carried over. */
-export function applyDelta(file: Record<string, unknown> | undefined, delta: StateDelta, yields = false, now = Date.now()): Record<string, unknown> {
+export function applyDelta(file: Record<string, unknown> | undefined, delta: StateDelta, turn?: SaveTurn, done: Applied[] = []): Record<string, unknown> {
   const cookies = cookieMap((file?.cookies ?? []) as StorageCookie[])
-  merge(cookies, delta.cookies, cookie => cookie.value, yields, cookie => expired(cookie, now))
+  merge(cookies, delta.cookies, cookie => cookie.value, turn, 'cookie', done)
   let origins = (file?.origins ?? []) as StorageOrigin[]
   for (const change of delta.origins) {
     const target = origins.find(origin => origin.origin === change.origin)
     const entries = entryMap(target)
-    merge(entries, change.entries, value => value, yields)
+    merge(entries, change.entries, value => value, turn, change.origin, done)
     const next: StorageOrigin = { ...target ?? { origin: change.origin }, localStorage: [...entries].map(([name, value]) => ({ name, value })) }
     const empty = entries.size === 0 && !next.indexedDB?.length
     origins = target ? origins.flatMap(origin => origin !== target ? [origin] : empty ? [] : [next]) : empty ? origins : [...origins, next]
@@ -198,21 +219,33 @@ function replaceWithBackup(file: string, content: string, previous: string | und
  * context has none left (it was logged out, wiped, or bounced to a login page) or the merge would leave none (two
  * sessions each dropped a part), the file's cookies stay and only new localStorage keys are added. Otherwise all changes
  * are merged. Nothing is written when nothing changed. A file that does not exist yet is created; one that cannot be
- * read as a storageState is left as it is, and so is its backup. `overtaken`: a context that ended later has been saved
- * already; what it changed stands.
+ * read as a storageState is left as it is, and so is its backup. `turn` is read
+ * and updated here, in one step with the write: nothing can run between the two.
  */
-export function writeBackState(file: string, domains: readonly string[], baseline: StorageState, current: StorageState, overtaken = false): WriteBackOutcome {
+export function writeBackState(file: string, domains: readonly string[], baseline: StorageState, current: StorageState, turn?: SaveTurn): WriteBackOutcome {
   const existing = readStateFile(file)
   const now = Date.now()
   const usable = (state: Record<string, unknown> | undefined) => live(scopeState(state, domains).cookies, now) > 0
   let delta = computeDelta(baseline, current, now)
-  let merged = applyDelta(existing, delta, overtaken, now)
+  let applied: Applied[] = []
+  let merged = applyDelta(existing, delta, turn, applied)
   const keep = existing !== undefined && delta.cookies.length > 0 && usable(existing) && (live(current.cookies, now) === 0 || !usable(merged))
   if (keep) {
     delta = additionsOnly(existing, delta)
-    merged = applyDelta(existing, delta, overtaken, now)
+    applied = []
+    merged = applyDelta(existing, delta, turn, applied)
   }
-  if (existing && JSON.stringify(merged) === JSON.stringify(applyDelta(existing, { cookies: [], origins: [] }))) return keep ? 'kept' : 'unchanged'
+  const landed = () => {
+    if (!turn) return
+    for (const { entry, renewal } of applied) {
+      const last = turn.ledger.get(entry) ?? { changed: 0, renewed: 0 }
+      turn.ledger.set(entry, renewal ? { ...last, renewed: turn.order } : { ...last, changed: turn.order })
+    }
+  }
+  if (existing && JSON.stringify(merged) === JSON.stringify(applyDelta(existing, { cookies: [], origins: [] }))) {
+    landed()
+    return keep ? 'kept' : 'unchanged'
+  }
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true })
     replaceWithBackup(file, JSON.stringify(merged, null, 2), existing && fs.readFileSync(file, 'utf8'))
@@ -220,6 +253,7 @@ export function writeBackState(file: string, domains: readonly string[], baselin
     if (error instanceof StateFileError) throw error
     throw new StateFileError('could not be written', (error as NodeJS.ErrnoException).code ?? 'unknown error')
   }
+  landed()
   return keep ? 'kept' : 'written'
 }
 
@@ -228,12 +262,12 @@ const BUSY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES'])
 
 /**
  * {@link writeBackState}, retried for up to two seconds on Windows while the file is busy. Each try merges into the file
- * as it is then, after `check`, which throws when the save is no longer wanted and says whether it has been overtaken.
+ * as it is then, after `check`, which throws when the save is no longer wanted.
  */
-export async function writeBackStateWithRetry(file: string, domains: readonly string[], baseline: StorageState, current: StorageState, check: () => boolean = () => false): Promise<WriteBackOutcome> {
+export async function writeBackStateWithRetry(file: string, domains: readonly string[], baseline: StorageState, current: StorageState, opts: { turn?: SaveTurn; check?: () => void } = {}): Promise<WriteBackOutcome> {
   for (let delay = 50; ; delay *= 2) {
-    const overtaken = check()
-    try { return writeBackState(file, domains, baseline, current, overtaken) } catch (error) {
+    opts.check?.()
+    try { return writeBackState(file, domains, baseline, current, opts.turn) } catch (error) {
       if (process.platform !== 'win32' || delay > 1_000 || !BUSY_CODES.has((error as StateFileError).code ?? '')) throw error
       await new Promise(resolve => setTimeout(resolve, delay))
     }

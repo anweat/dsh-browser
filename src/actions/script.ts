@@ -1,6 +1,7 @@
 /** `script` group: page JavaScript, built-in scripts, userscripts. @module dsh-browser/actions/script */
 
 import type { ActionDef } from './types.ts'
+import { callOf } from './shared.ts'
 import { OriginChangedError } from './errors.ts'
 
 export const SCRIPT_ACTIONS: ActionDef[] = [
@@ -19,7 +20,7 @@ export const SCRIPT_ACTIONS: ActionDef[] = [
     async execute(args, ctx) {
       const approved = ctx.approvedOrigin
       try {
-        return await ctx.service.evaluate(args.expression, { ...args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}, session: ctx.session, ...approved ? { expectOrigin: approved.origin, expectPage: approved.page } : {} })
+        return await ctx.service.evaluate(args.expression, { ...args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}, ...callOf(ctx), ...approved ? { expectOrigin: approved.origin, expectPage: approved.page } : {} })
       } catch (error) {
         if (error instanceof OriginChangedError) approved?.blocked()
         throw error

@@ -12,9 +12,10 @@ export class Lease {
   /** Aborts when the lease ends, for waits that can be cut short. */
   readonly signal: AbortSignal
 
-  /** A lease also ends with the one it was made under. */
-  constructor(parent?: Lease) {
-    this.signal = parent ? AbortSignal.any([parent.signal, this.own.signal]) : this.own.signal
+  /** A lease also ends with the one it was made under, and when `cancelled` aborts (a single call that its caller gave up). */
+  constructor(parent?: Lease, cancelled?: AbortSignal) {
+    const signals = [this.own.signal, ...parent ? [parent.signal] : [], ...cancelled ? [cancelled] : []]
+    this.signal = signals.length > 1 ? AbortSignal.any(signals) : this.own.signal
   }
 
   get ended(): boolean { return this.signal.aborted }

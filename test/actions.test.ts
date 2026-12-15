@@ -107,11 +107,14 @@ test('argument validation rejects unknown keys, wrong types, bad enums, and miss
 })
 
 test('browser_call replies with an envelope and runs the action through the registry', async () => {
-  const calls: unknown[] = []
+  const calls: any[] = []
   const service = { read: async (opts: unknown) => { calls.push(opts); return { url: 'http://x/', title: 'T', text: 'hello', screenshotPath: undefined } } }
   const reply = await runAction('observe.read', {}, ctxWith(service), ENV)
   assert.deepEqual(reply, { ok: true, action: 'observe.read', executionStatus: 'completed', result: { url: 'http://x/', title: 'T', text: 'hello' } })
-  assert.deepEqual(calls, [{ session: 'session:test' }])
+  assert.equal(calls.length, 1)
+  const { signal, deadlineAt, ...options } = calls[0]
+  assert.deepEqual(options, { session: 'session:test' })
+  assert.ok(signal instanceof AbortSignal && deadlineAt > Date.now(), 'the call can be given up while it waits')
   const listing = await runAction('script.catalog', {}, ctxWith({ scriptCatalog: () => [{ id: 'links' }] }), ENV)
   assert.deepEqual(listing.result, { items: [{ id: 'links' }] }, 'array results are wrapped, not dropped')
 })

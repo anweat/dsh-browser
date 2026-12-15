@@ -2,7 +2,7 @@
 
 import type { ActionDef } from './types.ts'
 import { EXPECT_PARAMS, TARGET_PARAMS } from './schema.ts'
-import { expectOf, targetOf } from './shared.ts'
+import { callOf, expectOf, targetOf } from './shared.ts'
 
 const TIMEOUT = { type: 'number', description: 'Target timeout 1-30000 ms.' } as const
 
@@ -15,7 +15,7 @@ export const ACT_ACTIONS: ActionDef[] = [
     approval: 'interaction', readOnly: false, mutating: true, concurrencySafe: false, timeoutMs: 30_000,
     examples: [{ args: { locator: { role: 'button', name: 'Search' } } }, { args: { selector: '#submit' } }],
     async execute(args, ctx) {
-      return ctx.service.click(targetOf(args)!, { ...expectOf(args), ...args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}, session: ctx.session })
+      return ctx.service.click(targetOf(args)!, { ...expectOf(args), ...args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}, ...callOf(ctx) })
     },
   },
   {
@@ -27,7 +27,7 @@ export const ACT_ACTIONS: ActionDef[] = [
     approval: 'interaction', readOnly: false, mutating: true, concurrencySafe: false, timeoutMs: 30_000,
     examples: [{ args: { locator: { label: 'Query' }, text: 'dsh' } }],
     async execute(args, ctx) {
-      return ctx.service.type(targetOf(args)!, args.text, { ...expectOf(args), ...args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}, session: ctx.session })
+      return ctx.service.type(targetOf(args)!, args.text, { ...expectOf(args), ...args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}, ...callOf(ctx) })
     },
   },
   {
@@ -39,7 +39,7 @@ export const ACT_ACTIONS: ActionDef[] = [
     approval: 'interaction', readOnly: false, mutating: true, concurrencySafe: false, timeoutMs: 60_000,
     examples: [{ args: { locator: { role: 'combobox', name: 'City' }, text: 'Ams', delayMs: 50 } }],
     async execute(args, ctx) {
-      return ctx.service.typeKeys(targetOf(args)!, args.text, { ...expectOf(args), ...args.delayMs !== undefined ? { delayMs: args.delayMs } : {}, ...args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}, session: ctx.session })
+      return ctx.service.typeKeys(targetOf(args)!, args.text, { ...expectOf(args), ...args.delayMs !== undefined ? { delayMs: args.delayMs } : {}, ...args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}, ...callOf(ctx) })
     },
   },
   {
@@ -50,7 +50,7 @@ export const ACT_ACTIONS: ActionDef[] = [
     approval: 'interaction', readOnly: false, mutating: true, concurrencySafe: false, timeoutMs: 30_000,
     examples: [{ args: { locator: { label: 'Query' } } }],
     async execute(args, ctx) {
-      return ctx.service.clear(targetOf(args)!, { ...expectOf(args), ...args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}, session: ctx.session })
+      return ctx.service.clear(targetOf(args)!, { ...expectOf(args), ...args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}, ...callOf(ctx) })
     },
   },
   {
@@ -61,7 +61,7 @@ export const ACT_ACTIONS: ActionDef[] = [
     approval: 'interaction', readOnly: false, mutating: true, concurrencySafe: false, timeoutMs: 30_000,
     examples: [{ args: { key: 'Enter' } }],
     async execute(args, ctx) {
-      return ctx.service.press(targetOf(args, false), args.key, { ...expectOf(args), ...args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}, session: ctx.session })
+      return ctx.service.press(targetOf(args, false), args.key, { ...expectOf(args), ...args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}, ...callOf(ctx) })
     },
   },
   {
@@ -72,7 +72,7 @@ export const ACT_ACTIONS: ActionDef[] = [
     approval: 'interaction', readOnly: false, mutating: true, concurrencySafe: false, timeoutMs: 30_000,
     examples: [{ args: { selector: '#country', values: ['NL'] } }],
     async execute(args, ctx) {
-      return ctx.service.select(targetOf(args)!, args.values, { ...expectOf(args), ...args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}, session: ctx.session })
+      return ctx.service.select(targetOf(args)!, args.values, { ...expectOf(args), ...args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}, ...callOf(ctx) })
     },
   },
   {
@@ -83,7 +83,7 @@ export const ACT_ACTIONS: ActionDef[] = [
     approval: 'interaction', readOnly: false, mutating: true, concurrencySafe: false, timeoutMs: 30_000,
     examples: [{ args: { locator: { role: 'checkbox', name: 'Remember me' }, checked: true } }],
     async execute(args, ctx) {
-      return ctx.service.check(targetOf(args)!, args.checked ?? true, { ...expectOf(args), ...args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}, session: ctx.session })
+      return ctx.service.check(targetOf(args)!, args.checked ?? true, { ...expectOf(args), ...args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}, ...callOf(ctx) })
     },
   },
   {
@@ -94,7 +94,7 @@ export const ACT_ACTIONS: ActionDef[] = [
     approval: 'interaction', readOnly: false, mutating: false, concurrencySafe: false, timeoutMs: 30_000,
     examples: [{ args: { selector: '#menu' } }],
     async execute(args, ctx) {
-      return ctx.service.hover(targetOf(args)!, { ...expectOf(args), ...args.waitMs !== undefined ? { waitMs: args.waitMs } : {}, session: ctx.session })
+      return ctx.service.hover(targetOf(args)!, { ...expectOf(args), ...args.waitMs !== undefined ? { waitMs: args.waitMs } : {}, ...callOf(ctx) })
     },
   },
   {
@@ -105,7 +105,7 @@ export const ACT_ACTIONS: ActionDef[] = [
     approval: 'interaction', readOnly: false, mutating: false, concurrencySafe: false, timeoutMs: 20_000,
     examples: [{ args: { deltaY: 1500 } }],
     async execute(args, ctx) {
-      return ctx.service.scroll(args.deltaY ?? 2000, { ...expectOf(args), session: ctx.session })
+      return ctx.service.scroll(args.deltaY ?? 2000, { ...expectOf(args), ...callOf(ctx) })
     },
   },
   {
@@ -118,7 +118,7 @@ export const ACT_ACTIONS: ActionDef[] = [
     errors: ['POLICY_DENIED (empty or non-absolute paths)'],
     examples: [{ args: { selector: 'input[type=file]', files: ['/abs/path/report.pdf'] } }],
     async execute(args, ctx) {
-      return ctx.service.setFiles(targetOf(args)!, args.files, { ...expectOf(args), session: ctx.session })
+      return ctx.service.setFiles(targetOf(args)!, args.files, { ...expectOf(args), ...callOf(ctx) })
     },
   },
   {
@@ -143,7 +143,7 @@ export const ACT_ACTIONS: ActionDef[] = [
         ...args.networkIdle !== undefined ? { networkIdle: args.networkIdle } : {},
         ...args.timeMs !== undefined ? { timeMs: args.timeMs } : {},
         ...args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {},
-        session: ctx.session,
+        ...callOf(ctx),
       })
     },
   },

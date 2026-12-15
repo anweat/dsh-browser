@@ -1,6 +1,7 @@
 /** `target` group: open, close, and list this session's page. @module dsh-browser/actions/target */
 
 import type { ActionDef } from './types.ts'
+import { callOf } from './shared.ts'
 
 export const TARGET_ACTIONS: ActionDef[] = [
   {
@@ -33,7 +34,7 @@ export const TARGET_ACTIONS: ActionDef[] = [
         ...args.locale !== undefined ? { locale: args.locale } : {},
         ...args.timezoneId !== undefined ? { timezoneId: args.timezoneId } : {},
         ...args.proxyServer !== undefined ? { proxyServer: args.proxyServer } : {},
-        session: ctx.session,
+        ...callOf(ctx),
       })
     },
   },

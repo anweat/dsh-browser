@@ -190,7 +190,7 @@ export async function runAction(name: unknown, rawArgs: unknown, ctx: ActionCont
   const execute = async (): Promise<ActionEnvelope> => {
     let workSignal: AbortSignal = ctx.signal
     try {
-      const outcome = await withDeadline(signal => { workSignal = signal; return action.execute(validation.value, { ...ctx, signal }) }, action.timeoutMs, ctx.signal, action.settleMs)
+      const outcome = await withDeadline(signal => { workSignal = signal; return action.execute(validation.value, { ...ctx, signal, deadlineAt: Date.now() + action.timeoutMs }) }, action.timeoutMs, ctx.signal, action.settleMs)
       if (outcome.timedOut) {
         // The work may still finish after the deadline, so a side-effecting action has an unknown outcome.
         const status: ExecutionStatus = traits.mutating ? 'outcome_unknown' : 'failed'

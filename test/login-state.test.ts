@@ -14,6 +14,14 @@ import { Context } from '@deepseek-ai/cordis'
 import plugin from '../src/index.ts'
 import { BrowserService } from '../src/browser-service.ts'
 import { resolveConfig } from '../src/config.ts'
+import { runAction } from '../src/actions/run.ts'
+import { findAction } from '../src/actions/registry.ts'
+
+/** Every control reports what happened to it; `#late` can only be clicked 1.5 s after the page loaded. */
+const FORM = `<title>form</title><body style="height:5000px"><input id="text"><input id="box" type="checkbox"><input id="file" type="file"><select id="pick"><option>a<option>b</select>
+<button id="press">press</button><button id="late" disabled>late</button><script>
+for (const type of ['click','input','change','keydown','mouseover','scroll']) addEventListener(type, event => fetch('/event?' + type + '=' + (event.target.id || 'page')), true)
+setTimeout(() => { document.querySelector('#late').disabled = false }, 1500)</script>`
 
 type Cookie = { name: string; value: string; domain: string; path: string; expires: number; httpOnly: boolean; secure: boolean; sameSite: 'Lax' }
 const FUTURE = Math.floor(Date.now() / 1000) + 7 * 24 * 3600
@@ -35,6 +43,7 @@ async function setup(t: TestContext, overrides: Record<string, unknown> = {}, in
     if (url.pathname === '/drop') res.setHeader('set-cookie', [...url.searchParams.keys()].map(name => `${name}=; Path=/; Max-Age=0`))
     if (url.pathname === '/go') { res.writeHead(302, { location: url.searchParams.get('to')! }); res.end(); return }
     if (url.pathname === '/hang') return
+    if (url.pathname === '/form') { res.setHeader('content-type', 'text/html'); res.end(FORM); return }
     res.setHeader('content-type', 'text/html')
     if (url.pathname === '/slow') { setTimeout(() => res.end(`<title>slow ${url.search}</title>`), 400); return }
     res.end('<title>fixture</title><p>fixture</p><button id="rule" onclick="fetch(\'/clicked\')">rule</button>')
@@ -751,4 +760,296 @@ test('a login profile that is taken away while its context is being created is n
   assert.equal(f.seen.length, requests)
   await pause(200)
   assert.equal((f.service as any).browser.contexts().length, 1)
+})
+
+// --- the order in which saves land -------------------------------------------------
+
+/** End contexts that exist only as data, through the service's real save: what each changed, and when its state arrives, is the test's. */
+function fakeSaves(f: Awaited<ReturnType<typeof setup>>) {
+  const service = f.service as any
+  const profile = service.authProfiles.get('p')
+  const origins = (entries: Record<string, string>) => [{ origin: f.base, localStorage: Object.entries(entries).map(([name, value]) => ({ name, value })) }]
+  type State = { cookies: Cookie[]; local: Record<string, string> }
+  const raw = (state: State) => ({ cookies: state.cookies, origins: Object.keys(state.local).length ? origins(state.local) : [] })
+  return {
+    write: (state: State) => { fs.rmSync(f.stateFile + '.bak', { force: true }); fs.writeFileSync(f.stateFile, JSON.stringify(raw(state))) },
+    read: () => {
+      const state = JSON.parse(fs.readFileSync(f.stateFile, 'utf8'))
+      return { cookies: new Map<string, Cookie>(state.cookies.map((entry: Cookie) => [entry.name, entry])), local: new Map<string, string>((state.origins[0]?.localStorage ?? []).map((entry: { name: string; value: string }) => [entry.name, entry.value])) }
+    },
+    /** Start ending one; its state arrives on `land()`. */
+    end: (baseline: State, current: State) => {
+      let land!: () => void
+      const open = new Promise<void>(resolve => { land = resolve })
+      const context = { storageState: async () => { await open; return raw(current) }, close: async () => {} }
+      service.held.set(context, { profile, baseline: raw(baseline) })
+      return { land, done: service.endContext(context) as Promise<void> }
+    },
+  }
+}
+
+const permutations = <T>(items: T[]): T[][] => items.length < 2 ? [items] : items.flatMap((item, index) => permutations([...items.slice(0, index), ...items.slice(index + 1)]).map(rest => [item, ...rest]))
+const OPS = ['none', 'set', 'delete', 'renew'] as const
+type Op = typeof OPS[number]
+
+/**
+ * What an entry must be, worked out from the rules and not from the code. `ops[i]` is what the i-th session to close did
+ * to an entry all of them loaded; `landing` is the order the saves land in. The value of the last to close that set one
+ * stands, unless a session that closed after it deleted the entry and that landed before any value did: a deletion only
+ * ever removes the value its session had loaded.
+ */
+function expected(ops: Op[], landing: number[]): { deleted: true } | { by: number | undefined } {
+  const setters = landing.filter(index => ops[index] === 'set')
+  const deleters = landing.filter(index => ops[index] === 'delete')
+  if (!setters.length) return deleters.length ? { deleted: true } : { by: undefined }
+  const last = Math.max(...setters)
+  const first = landing.indexOf(setters[0]!)
+  return deleters.some(index => index > last && landing.indexOf(index) < first) ? { deleted: true } : { by: last }
+}
+
+for (const together of [true, false]) {
+  test(`every order of closing and landing keeps each entry's newest change (states arrive ${together ? 'in one turn' : 'one after the other'})`, async t => {
+    const f = await setup(t)
+    const saves = fakeSaves(f)
+    const baseline = { cookies: [cookie('login'), cookie('k', 'loaded')], local: { k: 'loaded', other: 'loaded' } }
+    let cases = 0
+    for (const a of OPS) for (const b of OPS) for (const c of OPS) for (const landing of permutations([0, 1, 2])) {
+      const ops = [a, b, c]
+      const name = `${ops.join(', ')}; landing ${landing.join('')}`
+      saves.write(baseline)
+      const ended = ops.map((op, index) => {
+        const changed = op === 'set' ? [cookie('k', 'by' + index)] : op === 'renew' ? [cookie('k', 'loaded', { expires: FUTURE + 100 + index })] : op === 'delete' ? [] : [cookie('k', 'loaded')]
+        const local = { other: 'loaded', ...op === 'set' ? { k: 'by' + index } : op === 'delete' ? {} : { k: 'loaded' } }
+        return saves.end(baseline, {
+          // Each also adds an entry of its own, and an entry nobody had loaded where it sets one.
+          cookies: [cookie('login'), ...changed, cookie('own' + index), ...op === 'set' ? [cookie('new', 'by' + index)] : []],
+          local: { ...local, ['own' + index]: '1', ...op === 'set' ? { new: 'by' + index } : {} },
+        })
+      })
+      for (const index of landing) {
+        ended[index]!.land()
+        if (!together) await ended[index]!.done
+      }
+      await Promise.all(ended.map(end => end.done))
+      const result = saves.read()
+      const want = expected(ops, landing)
+      const value = 'deleted' in want ? undefined : want.by === undefined ? 'loaded' : 'by' + want.by
+      assert.equal(result.cookies.get('k')?.value, value, 'cookie: ' + name)
+      assert.equal(result.local.get('k'), value, 'localStorage: ' + name)
+      const setter = ops.lastIndexOf('set')
+      assert.equal(result.cookies.get('new')?.value, setter < 0 ? undefined : 'by' + setter, 'new cookie: ' + name)
+      assert.equal(result.local.get('new'), setter < 0 ? undefined : 'by' + setter, 'new localStorage: ' + name)
+      if (value === 'loaded') assert.equal(result.cookies.get('k')!.expires, ops.includes('renew') ? FUTURE + 100 + ops.lastIndexOf('renew') : FUTURE, 'expiry: ' + name)
+      for (const own of ['own0', 'own1', 'own2']) assert.ok(result.cookies.has(own) && result.local.has(own), `${own}: ${name}`)
+      assert.ok(result.cookies.has('login') && result.local.has('other'), 'untouched entries: ' + name)
+      cases++
+    }
+    assert.equal(cases, 4 ** 3 * 6)
+  })
+}
+
+test('two saves that resume in the same turn: the session that closed last wins', async t => {
+  const f = await setup(t)
+  await f.open('A', '/set?token=a')
+  await f.open('B', '/set?token=b')
+  const late = ['A', 'B'].map(session => lateCapture(f.context(session)))
+  const closes = [f.close('A'), f.close('B')]
+  await Promise.all(late.map(entry => entry.reached))
+  late[1]!.release()
+  late[0]!.release()
+  await Promise.all(closes)
+  assert.deepEqual(f.saved(), ['init=v', 'token=b'])
+})
+
+test('a save that lands late is only overtaken in the entries a later one changed', async t => {
+  const f = await setup(t)
+  await f.open('A', '/set?token=a')
+  await f.open('B', '/set?token=b')
+  await f.open('C', '/set?unrelated=c')
+  const late = lateCapture(f.context('B'))
+  const closes = [f.close('A'), f.close('B'), f.close('C')]
+  await Promise.all([closes[0], closes[2], late.reached])
+  assert.deepEqual(f.saved(), ['init=v', 'token=a', 'unrelated=c'])
+  late.release()
+  await closes[1]
+  assert.deepEqual(f.saved(), ['init=v', 'token=b', 'unrelated=c'])
+})
+
+test('a save that only succeeds when it is tried again counts from that moment', async t => {
+  const f = await setup(t)
+  const saves = fakeSaves(f)
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+  t.after(() => Object.defineProperty(process, 'platform', platform))
+  const baseline = { cookies: [cookie('login')], local: {} }
+  saves.write(baseline)
+  const older = saves.end(baseline, { cookies: [cookie('login'), cookie('token', 'older')], local: {} })
+  const newer = saves.end(baseline, { cookies: [cookie('login'), cookie('token', 'newer')], local: {} })
+  const rename = fs.renameSync
+  let tries = 0
+  t.mock.method(fs, 'renameSync', (from: string, to: string) => {
+    if (to === f.stateFile && ++tries === 1) throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+    rename(from, to)
+    if (to === f.stateFile && tries === 2) older.land()
+  })
+  newer.land()
+  await Promise.all([older.done, newer.done])
+  assert.ok(tries >= 2)
+  assert.deepEqual(f.saved(), ['login=v', 'token=newer'])
+})
+
+// --- a call that is cancelled or out of time while it waits for its turn ------------
+
+/** Run one action the way both tool surfaces do. `timeoutMs` replaces the action's own deadline. */
+async function act(t: TestContext, f: Awaited<ReturnType<typeof setup>>, name: string, args: Record<string, unknown>, opts: { signal?: AbortSignal; timeoutMs?: number } = {}) {
+  const action = findAction(name)!
+  if (opts.timeoutMs !== undefined) t.mock.property(action, 'timeoutMs', opts.timeoutMs)
+  const ctx = { service: f.service, config: (f.service as any).config, session: 'A', sessionId: 'A', agent: undefined, signal: opts.signal ?? new AbortController().signal }
+  return runAction(name, args, ctx as never, { mode: 'unrestricted', options: (f.service as any).config, enabled: true })
+}
+const events = (f: { seen: { path: string }[] }) => f.seen.filter(request => !['/form', '/whoami', '/slow'].includes(request.path)).map(request => request.path)
+
+test('a click whose deadline passed while it was queued does not click later', async t => {
+  const f = await setup(t)
+  const opening = f.open('A', '/whoami', { waitMs: 1_500 })
+  while (!f.seen.length) await pause(10)
+  const clicked = await act(t, f, 'act.click', { selector: '#rule' }, { timeoutMs: 300 })
+  assert.equal(clicked.error?.code, 'DEADLINE')
+  await opening
+  await pause(700)
+  assert.deepEqual(clicks(f), [])
+})
+
+test('a click does not go on waiting for its element past the deadline it has left after queueing', async t => {
+  const f = await setup(t)
+  const opening = f.open('A', '/form', { waitMs: 100 })
+  const clicked = await act(t, f, 'act.click', { selector: '#late' }, { timeoutMs: 1_700 })
+  assert.equal(clicked.ok, false, JSON.stringify(clicked))
+  await opening
+  await pause(2_500)
+  assert.ok(!f.seen.some(request => request.path === '/event'), 'the button that became ready later was not clicked')
+})
+
+test('every action that waits for its turn does nothing when it is cancelled there, and the next one still gets its turn', async t => {
+  const f = await setup(t)
+  const file = path.join(f.dir, 'upload.txt')
+  fs.writeFileSync(file, 'made up')
+  const snapshots = () => fs.readdirSync(path.join(f.dir, 'snap')).length
+  const calls: [string, Record<string, unknown>][] = [
+    ['target.open', { url: f.base + '/set?x=1' }],
+    ['target.open', { url: f.base + '/set?x=1', locale: 'de-DE' }],
+    ['target.download', { url: f.base + '/set?x=1' }],
+    ['automation.run_recipe', { url: f.base + '/set?x=1', steps: [{ type: 'click', selector: '#press' }] }],
+    ['automation.run_recipe', { steps: [{ type: 'click', selector: '#press' }] }],
+    ['act.click', { selector: '#press' }],
+    ['act.fill', { selector: '#text', text: 'x' }],
+    ['act.type', { selector: '#text', text: 'x' }],
+    ['act.clear', { selector: '#text' }],
+    ['act.press', { key: 'a' }],
+    ['act.press', { selector: '#text', key: 'a' }],
+    ['act.select', { selector: '#pick', values: ['b'] }],
+    ['act.check', { selector: '#box' }],
+    ['act.hover', { selector: '#press' }],
+    ['act.scroll', { deltaY: 500 }],
+    ['act.upload', { selector: '#file', files: [file] }],
+    ['act.wait', { timeMs: 10 }],
+    ['script.evaluate', { expression: 'fetch("/event?script").then(() => 1)' }],
+    ['observe.read', {}],
+    ['observe.read', { sections: ['controls'] }],
+    ['observe.screenshot', {}],
+  ]
+  await f.open('A', '/form')
+  for (const [name, args] of calls) {
+    const label = `${name} ${JSON.stringify(args)}`
+    f.seen.length = 0
+    const opening = f.open('A', '/form', { waitMs: 400 })
+    while (!f.seen.length) await pause(5)
+    const cancel = new AbortController()
+    const call = act(t, f, name, args, { signal: cancel.signal })
+    await pause(50)
+    const after = f.service.evaluate('document.title', { session: 'A' })
+    // A download does not queue behind an open while the session has a page; everything else does.
+    if (name === 'target.download') { cancel.abort(); await call; await opening; await after; continue }
+    cancel.abort()
+    const envelope = await within(call, 250, label)
+    assert.equal(envelope.ok, false, label)
+    assert.equal(envelope.error?.code, 'CANCELLED', `${label}: ${JSON.stringify(envelope.error)}`)
+    assert.equal((await opening).title, 'form', label)
+    const shots = snapshots()
+    assert.equal((await after).resultJson, '"form"', label)
+    await pause(150)
+    assert.deepEqual(events(f), [], label)
+    assert.equal(snapshots(), shots, label)
+  }
+})
+
+test('cancelling a queued call does not let the one behind it start before the one in front is done', async t => {
+  const f = await setup(t)
+  const first = f.open('A', '/slow?1', { waitMs: 600 })
+  const cancel = new AbortController()
+  const second = f.service.open(f.base + '/set?second=1', { session: 'A', signal: cancel.signal } as never).then(() => 'opened', () => 'refused')
+  const third = f.open('A', '/slow?3')
+  while (!f.seen.length) await pause(10)
+  cancel.abort()
+  assert.equal(await second, 'refused')
+  await pause(100)
+  assert.equal(f.seen.length, 1, 'the third still waits')
+  assert.equal((await first).title, 'slow ?1')
+  assert.equal((await third).title, 'slow ?3')
+  assert.deepEqual(f.seen.map(request => request.path), ['/slow', '/slow'])
+})
+
+test('a session that has no page: a download or recipe cancelled while queued opens none and fetches nothing', async t => {
+  const f = await setup(t)
+  for (const [name, args] of [['target.download', { url: f.base + '/set?x=1' }], ['automation.run_recipe', { url: f.base + '/set?x=1', steps: [{ type: 'click', selector: '#rule' }] }]] as const) {
+    await f.open('X', '/whoami', {})
+    const browser = (f.service as any).browser
+    const creating = gate(browser, 'newContext')
+    const opening = f.open('A', '/whoami', {})
+    await creating.reached
+    const cancel = new AbortController()
+    const call = act(t, f, name, args, { signal: cancel.signal })
+    await pause(30)
+    cancel.abort()
+    const envelope = await within(call, 500, name)
+    assert.equal(envelope.error?.code, 'CANCELLED', JSON.stringify(envelope))
+    creating.release()
+    await opening
+    await pause(200)
+    assert.deepEqual(events(f), [], name)
+    await f.service.close()
+  }
+})
+
+test('a recipe cancelled while its goto waits behind another open stops there', async t => {
+  const f = await setup(t)
+  await f.open('A', '/form')
+  const cancel = new AbortController()
+  let opening: Promise<unknown> | undefined
+  // The open starts while the recipe's first step runs, so the goto finds it in the queue.
+  const running = f.service.recipe([{ type: 'wait', condition: 'time', waitMs: 300 }, { type: 'goto', url: f.base + '/set?late=1' }, { type: 'click', locator: { css: '#press' } }] as never, { session: 'A', schemaVersion: 2, allowedDomains: ['127.0.0.1'], signal: cancel.signal })
+  await pause(100)
+  opening = f.open('A', '/form', { waitMs: 1_200 })
+  await pause(500)
+  cancel.abort()
+  const run = await within(running, 600, 'the recipe')
+  assert.equal(run.executionStatus, 'cancelled')
+  assert.equal(run.failedStep?.index, 2)
+  await opening
+  await pause(200)
+  assert.deepEqual(events(f), [])
+})
+
+test('an open that is cancelled while it loads stops before its rules, and the next call works', async t => {
+  const f = await setup(t, PACK)
+  await f.open('A', '/whoami', { rulePack: 'pack' })
+  const before = clicks(f).length
+  const cancel = new AbortController()
+  const opening = act(t, f, 'target.open', { url: f.base + '/slow?1' }, { signal: cancel.signal })
+  while (!f.seen.some(request => request.path === '/slow')) await pause(10)
+  const after = f.open('A', '/slow?2', { rulePack: '' })
+  cancel.abort()
+  assert.equal((await opening).error?.code, 'CANCELLED')
+  assert.equal((await after).title, 'slow ?2')
+  assert.equal(clicks(f).length, before)
 })

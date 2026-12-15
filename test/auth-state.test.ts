@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { readStateFile, scopeState, writeBackState, writeBackStateWithRetry, type StorageCookie, type StorageState } from '../src/auth-state.ts'
+import { readStateFile, scopeState, writeBackState, writeBackStateWithRetry, type SaveLedger, type StorageCookie, type StorageState } from '../src/auth-state.ts'
 
 const DOMAINS = ['example.com']
 const NOW = Math.floor(Date.now() / 1000)
@@ -244,11 +244,17 @@ test('fields that are left out are fine', t => {
   assert.deepEqual(f.cookies(), ['a=v'])
 })
 
-test('a save that was overtaken only adds what nobody has changed since', t => {
-  const f = stateFile(t, state([cookie('token', 'newer'), cookie('both', 'newer'), cookie('stale', 'v', { expires: 1 }), cookie('old')]))
-  const result = writeBackState(f.file, DOMAINS, state([cookie('token', 'loaded'), cookie('gone'), cookie('old')]), state([cookie('token', 'older'), cookie('gone', 'older'), cookie('both', 'older'), cookie('stale', 'fresh'), cookie('added'), cookie('old', 'rotated')]), true)
-  assert.equal(result, 'written')
-  assert.deepEqual(f.cookies().sort(), ['added=v', 'both=newer', 'old=rotated', 'stale=fresh', 'token=newer'])
+test('what a save changed counts only once it is in the file', t => {
+  const f = stateFile(t, state([cookie('login')]))
+  const ledger: SaveLedger = new Map()
+  const save = (order: number, value: string) => writeBackState(f.file, DOMAINS, state([cookie('login')]), state([cookie('login'), cookie('token', value)]), { order, ledger })
+  t.mock.method(fs, 'renameSync', () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }) }, { times: 1 })
+  assert.throws(() => save(2, 'newer'), /could not be written/)
+  assert.equal(ledger.size, 0, 'a save that failed changed nothing')
+  assert.equal(save(1, 'older'), 'written')
+  assert.equal(save(2, 'newer'), 'written')
+  assert.equal(save(1, 'older'), 'unchanged')
+  assert.deepEqual(f.cookies(), ['login=v', 'token=newer'])
 })
 
 test('a save that is given up while the file is busy does not try again', async t => {
@@ -260,7 +266,7 @@ test('a save that is given up while the file is busy does not try again', async 
   let wanted = true
   let tries = 0
   t.mock.method(fs, 'renameSync', () => { tries++; throw Object.assign(new Error('busy'), { code: 'EBUSY' }) })
-  const saving = writeBackStateWithRetry(f.file, DOMAINS, state([cookie('a')]), state([cookie('b')]), () => { if (!wanted) throw new Error('given up'); return false })
+  const saving = writeBackStateWithRetry(f.file, DOMAINS, state([cookie('a')]), state([cookie('b')]), { check: () => { if (!wanted) throw new Error('given up') } })
   wanted = false
   await assert.rejects(saving, /given up/)
   assert.equal(tries, 1)

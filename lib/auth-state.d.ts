@@ -33,6 +33,19 @@ export interface StorageState {
 }
 /** `kept`: the context had no usable cookie left, or the merge would have left none, so the file's cookies were kept. */
 export type WriteBackOutcome = 'written' | 'unchanged' | 'kept';
+/**
+ * Who changed an entry last, for saves of one file that overlap: per entry, the turn of the save that last changed
+ * (or deleted) its value, and of the one that last renewed it without changing the value (a cookie's expiry).
+ */
+export type SaveLedger = Map<string, {
+    changed: number;
+    renewed: number;
+}>;
+/** One save's place: contexts that ended later have a higher `order`. */
+export interface SaveTurn {
+    order: number;
+    ledger: SaveLedger;
+}
 interface Change<T> {
     key: string;
     before?: T;
@@ -62,8 +75,12 @@ export declare class StateFileError extends Error {
  * origin that has localStorage, so an origin missing from `current` was cleared.
  */
 export declare function computeDelta(baseline: StorageState, current: StorageState, now?: number): StateDelta;
+interface Applied {
+    entry: string;
+    renewal: boolean;
+}
 /** The file's content with a delta merged in; everything the delta does not name (other domains, expired cookies, IndexedDB) is carried over. */
-export declare function applyDelta(file: Record<string, unknown> | undefined, delta: StateDelta, yields?: boolean, now?: number): Record<string, unknown>;
+export declare function applyDelta(file: Record<string, unknown> | undefined, delta: StateDelta, turn?: SaveTurn, done?: Applied[]): Record<string, unknown>;
 /**
  * Merge what a closing context changed into its state file.
  *
@@ -71,13 +88,16 @@ export declare function applyDelta(file: Record<string, unknown> | undefined, de
  * context has none left (it was logged out, wiped, or bounced to a login page) or the merge would leave none (two
  * sessions each dropped a part), the file's cookies stay and only new localStorage keys are added. Otherwise all changes
  * are merged. Nothing is written when nothing changed. A file that does not exist yet is created; one that cannot be
- * read as a storageState is left as it is, and so is its backup. `overtaken`: a context that ended later has been saved
- * already; what it changed stands.
+ * read as a storageState is left as it is, and so is its backup. `turn` is read
+ * and updated here, in one step with the write: nothing can run between the two.
  */
-export declare function writeBackState(file: string, domains: readonly string[], baseline: StorageState, current: StorageState, overtaken?: boolean): WriteBackOutcome;
+export declare function writeBackState(file: string, domains: readonly string[], baseline: StorageState, current: StorageState, turn?: SaveTurn): WriteBackOutcome;
 /**
  * {@link writeBackState}, retried for up to two seconds on Windows while the file is busy. Each try merges into the file
- * as it is then, after `check`, which throws when the save is no longer wanted and says whether it has been overtaken.
+ * as it is then, after `check`, which throws when the save is no longer wanted.
  */
-export declare function writeBackStateWithRetry(file: string, domains: readonly string[], baseline: StorageState, current: StorageState, check?: () => boolean): Promise<WriteBackOutcome>;
+export declare function writeBackStateWithRetry(file: string, domains: readonly string[], baseline: StorageState, current: StorageState, opts?: {
+    turn?: SaveTurn;
+    check?: () => void;
+}): Promise<WriteBackOutcome>;
 export {};

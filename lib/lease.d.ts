@@ -11,8 +11,8 @@ export declare class Lease {
     private readonly own;
     /** Aborts when the lease ends, for waits that can be cut short. */
     readonly signal: AbortSignal;
-    /** A lease also ends with the one it was made under. */
-    constructor(parent?: Lease);
+    /** A lease also ends with the one it was made under, and when `cancelled` aborts (a single call that its caller gave up). */
+    constructor(parent?: Lease, cancelled?: AbortSignal);
     get ended(): boolean;
     /** End it, for good. `reason` is what {@link check} throws from now on; the first one stands. */
     end(reason: Error): void;

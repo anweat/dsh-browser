@@ -318,6 +318,14 @@ interface SessionPage {
     page: any;
     generation: number;
 }
+/** Whom a call on a session is for and how long it may take. */
+export interface CallOptions {
+    session?: string;
+    /** Cancels this one call: it does nothing that it has not begun. The session and the calls behind it go on. */
+    signal?: AbortSignal;
+    /** When the caller stops waiting (epoch ms): waiting for an element or a script ends before that. */
+    deadlineAt?: number;
+}
 /**
  * Session key for a tool execution.
  *
@@ -370,9 +378,9 @@ export declare class BrowserService {
     private readonly contexts;
     /** Login states being saved. A save whose lease has ended writes nothing and reports nothing any more. */
     private readonly saves;
-    /** Order in which contexts were ended, and per state file the latest one that has been saved. */
+    /** Order in which contexts were ended, and per state file which of its entries the saves under way have changed. */
     private saveClock;
-    private readonly lastSaved;
+    private readonly ledgers;
     /** Calls that open or navigate, those of sessions that are gone included; `close()` waits for them. */
     private readonly running;
     /** Ends at `close()`, with the lease of every session; a new one follows when the shutdown is done. */
@@ -602,6 +610,11 @@ export declare class BrowserService {
      * wait. Its successors have a new lease and a new queue, and do not wait for it either.
      */
     private inSession;
+    /**
+     * `work` gets a lease of its own, which ends with the session's or when `signal` cancels this call. A call that is
+     * cancelled while it waits for its turn leaves at once and does nothing; the calls behind it still wait for those in
+     * front of it.
+     */
     private queued;
     /**
      * Return the calling session's live page, creating one when needed.
@@ -655,75 +668,63 @@ export declare class BrowserService {
         authProfile?: string;
         rulePack?: string;
         capture?: readonly ('console' | 'network')[];
-        session?: string;
-    } & CallContextInput): Promise<InteractiveState>;
+    } & CallOptions & CallContextInput): Promise<InteractiveState>;
     click(target: BrowserTarget, opts?: {
         expectGeneration?: number;
         timeoutMs?: number;
         waitMs?: number;
-        session?: string;
-    }): Promise<InteractiveState>;
+    } & CallOptions): Promise<InteractiveState>;
     type(target: BrowserTarget, text: string, opts?: {
         expectGeneration?: number;
         timeoutMs?: number;
-        session?: string;
-    }): Promise<InteractiveState>;
+    } & CallOptions): Promise<InteractiveState>;
     /** Type key by key (pressSequentially), so per-key handlers fire; unlike `type`, which replaces the whole value. */
     typeKeys(target: BrowserTarget, text: string, opts?: {
         expectGeneration?: number;
         delayMs?: number;
         timeoutMs?: number;
-        session?: string;
-    }): Promise<InteractiveState>;
+    } & CallOptions): Promise<InteractiveState>;
     clear(target: BrowserTarget, opts?: {
         expectGeneration?: number;
         timeoutMs?: number;
-        session?: string;
-    }): Promise<InteractiveState>;
+    } & CallOptions): Promise<InteractiveState>;
     wait(target: BrowserTarget | undefined, opts?: {
         urlPattern?: string;
         networkIdle?: boolean;
         timeMs?: number;
         state?: 'visible' | 'hidden' | 'attached' | 'detached';
         timeoutMs?: number;
-        session?: string;
-    }): Promise<InteractiveState>;
+    } & CallOptions): Promise<InteractiveState>;
     press(target: BrowserTarget | undefined, key: string, opts?: {
         expectGeneration?: number;
         timeoutMs?: number;
-        session?: string;
-    }): Promise<InteractiveState>;
+    } & CallOptions): Promise<InteractiveState>;
     select(target: BrowserTarget, values: readonly string[], opts?: {
         expectGeneration?: number;
         timeoutMs?: number;
-        session?: string;
-    }): Promise<InteractiveState>;
+    } & CallOptions): Promise<InteractiveState>;
     check(target: BrowserTarget, checked?: boolean, opts?: {
         expectGeneration?: number;
         timeoutMs?: number;
-        session?: string;
-    }): Promise<InteractiveState>;
+    } & CallOptions): Promise<InteractiveState>;
     hover(target: BrowserTarget, opts?: {
         expectGeneration?: number;
         timeoutMs?: number;
         waitMs?: number;
-        session?: string;
-    }): Promise<InteractiveState>;
+    } & CallOptions): Promise<InteractiveState>;
     setFiles(target: BrowserTarget, files: readonly string[], opts?: {
         expectGeneration?: number;
         timeoutMs?: number;
-        session?: string;
-    }): Promise<FileUploadResult>;
+    } & CallOptions): Promise<FileUploadResult>;
     /**
      * `expectOrigin`: run only in a document of exactly this origin, in `expectPage` (default: the page this session has
      * now); throws {@link OriginChangedError} and runs nothing otherwise.
      */
     evaluate(expression: string, opts?: {
         timeoutMs?: number;
-        session?: string;
         expectOrigin?: string;
         expectPage?: unknown;
-    }): Promise<EvaluateResult>;
+    } & CallOptions): Promise<EvaluateResult>;
     /**
      * The pages this session holds: the one it opened plus any popup that page
      * (or a later one) opened in the same context. Pure query: it never creates
@@ -749,11 +750,8 @@ export declare class BrowserService {
     scroll(deltaY: number, opts?: {
         expectGeneration?: number;
         waitMs?: number;
-        session?: string;
-    }): Promise<InteractiveState>;
-    read(opts?: {
-        session?: string;
-    }): Promise<InteractiveState>;
+    } & CallOptions): Promise<InteractiveState>;
+    read(opts?: CallOptions): Promise<InteractiveState>;
     /**
      * Run a read of the page. If the page navigates under it ("Execution context was destroyed"), the read is
      * tried once more on the new document; if that fails the same way the page is still moving, which is a
@@ -773,8 +771,7 @@ export declare class BrowserService {
         maxBytes?: number;
         includeValues?: boolean;
         timeoutMs?: number;
-        session?: string;
-    }): Promise<Record<string, unknown>>;
+    } & CallOptions): Promise<Record<string, unknown>>;
     private observeOnce;
     private pushDownload;
     private failedDownload;
@@ -825,9 +822,7 @@ export declare class BrowserService {
         enabled: boolean;
         records: BrowserRequestRecord[];
     };
-    screenshot(options?: BrowserScreenshotOptions & {
-        session?: string;
-    }): Promise<{
+    screenshot(options?: BrowserScreenshotOptions & CallOptions): Promise<{
         path: string;
     }>;
     /**
