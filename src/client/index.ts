@@ -4,6 +4,7 @@ import { BrowserSettingsController, type BrowserCardState } from './form.ts'
 import type { PromptExtraKind, PromptExtraValue, PromptTextFieldId } from './prompts-form.ts'
 import type { AuthProfileEntry } from './auth-profiles-form.ts'
 import type { LoginProfileEntry } from './login-profiles-form.ts'
+import type { RateEntry, StrategyEntry, WarmEntry } from './login-routing-form.ts'
 import { LoginStatusController, type LoginStatusState } from './login-status-client.ts'
 import type { PolicyFieldName } from './policy-fields.ts'
 import { PromptsStatusController, type PromptsStatusState } from './prompts-status-client.ts'
@@ -49,6 +50,13 @@ export type BrowserSettingsCardProps = PropsLocale<typeof NS> & {
   /** The OpenCLI login-profile list: add or replace one profile, or remove one, in the staged configuration. */
   saveLoginProfile: (id: string, entry: LoginProfileEntry) => void
   removeLoginProfile: (id: string) => void
+  /** OpenCLI login routing (staged like the rest): a platform's strategy, the user's scope, a platform's site rate, the warm-tab setting. */
+  saveLoginStrategy: (platform: string, entry: StrategyEntry) => void
+  removeLoginStrategy: (platform: string) => void
+  setLoginScope: (ids: string[]) => void
+  saveSiteRate: (platform: string, entry: RateEntry) => void
+  removeSiteRate: (platform: string) => void
+  setWarmTabs: (entry: WarmEntry) => void
   /** What the plugin has seen of each login profile (connection, states), and the user's own check of one platform. */
   useLoginStatus: <R>(selector: (snapshot: LoginStatusState) => R) => R
   refreshLoginStatus: () => void

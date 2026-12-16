@@ -20,7 +20,7 @@ export interface DaemonView { profiles?: DaemonProfile[] }
 
 export interface AliasFile { aliases: Record<string, string>; defaultContextId?: string }
 
-export type FetchLike = (url: string, init: { headers: Record<string, string>; signal: AbortSignal }) => Promise<{ ok: boolean; json(): Promise<unknown> }>
+export type FetchLike = (url: string, init: { headers: Record<string, string>; signal: AbortSignal; method?: string; body?: string }) => Promise<{ ok: boolean; json(): Promise<unknown> }>
 
 /** The daemon's profiles from its `/status` JSON: the `profiles` list (current) or the top-level pair (older daemons). */
 export function parseDaemonStatus(body: unknown): DaemonProfile[] | undefined {
@@ -82,6 +82,22 @@ export class DaemonReader {
   private pending?: Promise<DaemonView>
 
   constructor(private readonly options: { fetch?: FetchLike; now?: () => number; url?: string; timeoutMs?: number } = {}) {}
+
+  /**
+   * What is cached, without waiting: the view and how old it is, or undefined when nothing was read yet. A caller that
+   * must not block (the login plan) uses this and calls {@link prime} to have it refreshed in the background.
+   */
+  peek(): { view: DaemonView; ageMs: number } | undefined {
+    if (!this.cached) return undefined
+    return { view: this.cached.view, ageMs: Math.max(0, (this.options.now ?? Date.now)() - this.cached.at) }
+  }
+
+  /** Start a read in the background when the cache is cold or older than its lifetime. Never throws, never waits. */
+  prime(): void {
+    const now = (this.options.now ?? Date.now)()
+    if (this.cached && now - this.cached.at < CACHE_MS) return
+    this.read().catch(() => {})
+  }
 
   read(): Promise<DaemonView> {
     const now = (this.options.now ?? Date.now)()
