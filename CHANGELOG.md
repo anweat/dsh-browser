@@ -37,7 +37,7 @@ DSH Desktop 上的升级方式见 [README 的 Desktop 安装](README.md#安装)�
 - **登录策略**（`loginStrategies` / `loginScope` / `siteRates` / `warmTabs`）：平台可固定用一个登录 profile，或按顺序换下一个（只在未连接、未登录时换，遇到验证码、风控、限流不换）；同一 profile 在同一站点的搜索逐个执行，两次开始至少间隔 2–4 秒；搜索保留的标签页空闲 300 秒后关闭。没有配置 `loginProfiles` 时，只有保留标签页和搜索间隔对 OpenCLI 的默认 profile 起作用。
 - **搜前快速检查和登录帮助**：`loginProbe` 用 `opencli auth status` 看关键 cookie，不打开站点；`loginHelp` 给出登录页和注册页地址（内置表没有逐个核对，可用 `loginPages` 覆盖）。设置卡片上可以打开登录页、对某个平台设“不再提示”（`loginSuggestions.muted`）。打开登录页只是在对应的 Chrome profile 里打开网址，账号密码由你自己填；模型调不到这个按钮。
 - **自有平台（用登录文件访问的站点）**：搜索和读取的结果可以记在登录文件名下（`reportLoginOutcome({ profile: 'auth:<登录文件>', … })`），设置卡片里显示；`loginHelp` 给出重新保存登录文件的命令；`authProfileView(id)` 返回允许的域名和有没有状态文件，不含路径和 cookie。
-- **`pacedBy: 'caller'`**（`render`、`searchPage`、`searchResults`）：访问节奏由调用方管，不重试 429/5xx，也不加按主机的间隔和冷却。只有带登录文件、且网址在它的 `allowedDomains` 里时才生效；生效时 `render` 的结果多一个 `status`。
+- **`pacedBy: 'caller'`**（`render`、`snapshot`、`searchPage`、`searchResults`；`snapshot` 是对原契约的补充）：访问节奏由调用方管，不重试 429/5xx，也不加按主机的间隔和冷却。只有带登录文件、且网址在它的 `allowedDomains` 里时才生效，跳转到范围外就不再沿用；生效时 `render` 的结果多一个 `status`。
 
 **已知限制**：交互会话不参加上面的排队，和一次性操作同时用一个档案时，仍可能用到同一个一次性 token。见[登录态复用](docs/guide/login-and-opencli.md#persiststate-怎么回写)。
 

@@ -477,6 +477,9 @@ function timeLeft(ms: number, opts: CallOptions): number {
   return opts.deadlineAt === undefined ? ms : Math.max(1, Math.min(ms, opts.deadlineAt - Date.now() - 100))
 }
 
+/** Who paces a visit (see {@link BrowserService.callerPaced}). */
+interface Pacing { authProfile?: string; pacedBy?: string }
+
 interface SearchOptions { signal?: AbortSignal; count?: number; waitMs?: number; cookies?: { name: string; value: string; domain: string; path: string }[]; authProfile?: string; rulePack?: string; /** `'caller'`: the caller paces this host; honored only with an `authProfile` that covers the host. */ pacedBy?: 'caller' }
 
 export interface SearchPageOptions extends SearchOptions {
@@ -1029,7 +1032,7 @@ export class BrowserService {
    * login scope); anything else is ignored. A caller-paced call keeps the global concurrency slot and the success
    * bookkeeping, but skips the per-host delay, burst and cooldown, and never retries 429 / 5xx: the caller backs off itself.
    */
-  private callerPaced(url: string, opts: { authProfile?: string; pacedBy?: string }): boolean {
+  private callerPaced(url: string, opts: Pacing): boolean {
     if (opts.pacedBy !== 'caller' || typeof opts.authProfile !== 'string' || !opts.authProfile) return false
     try {
       const profile = this.liveAuthProfile(opts.authProfile)
@@ -1038,7 +1041,8 @@ export class BrowserService {
   }
 
   /** `claim` is checked when the site's turn has come, and for every retry: the wait can be long. */
-  private async navigate(page: any, url: string, options: Record<string, unknown>, claim: Claim, signal?: AbortSignal, callerPaced = false): Promise<any> {
+  private async navigate(page: any, url: string, options: Record<string, unknown>, claim: Claim, signal?: AbortSignal, pacing?: Pacing): Promise<any> {
+    let callerPaced = !!pacing
     const ended = signal ? AbortSignal.any([signal, claim.signal]) : claim.signal
     const go = () => { claim.check(); return page.goto(url, options) }
     let response: any
@@ -1049,7 +1053,11 @@ export class BrowserService {
       }
       const status = Number(response?.status?.() ?? 0)
       if (status >= 200 && status < 400) this.usageGovernor.noteResponse(url, status)
-      if (callerPaced) return response
+      // A redirect that ends outside the login file's domains is not the caller's to pace: from here on the usual limits apply.
+      if (pacing && callerPaced) {
+        if (this.callerPaced(String(response?.url?.() ?? url), pacing)) return response
+        callerPaced = false
+      }
       if (![429, 502, 503, 504].includes(status)) return response
       const rawRetryAfter = String(response?.headers?.()?.['retry-after'] ?? '')
       const retryAfterMs = /^\d+(?:\.\d+)?$/.test(rawRetryAfter)
@@ -1297,7 +1305,7 @@ export class BrowserService {
     else signal?.addEventListener('abort', onAbort)
     try {
       page.setDefaultTimeout(20_000)
-      const response = await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: 25_000 }, session.claim, signal, paced)
+      const response = await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: 25_000 }, session.claim, signal, paced ? opts : undefined)
       await page.waitForLoadState('networkidle', { timeout: 8_000 }).catch(() => {})
       await applyRuleSteps(page, session.rulePack)
       if (opts.waitMs) await page.waitForTimeout(opts.waitMs)
@@ -1322,8 +1330,9 @@ export class BrowserService {
   async snapshot(
     url: string,
     rules: readonly RenderRule[],
-    opts: { signal?: AbortSignal; outDir: string; maxChars?: number; authProfile?: string; rulePack?: string; screenshot?: boolean },
+    opts: { signal?: AbortSignal; outDir: string; maxChars?: number; authProfile?: string; rulePack?: string; screenshot?: boolean; /** As for {@link render}. */ pacedBy?: 'caller' },
   ): Promise<SnapshotResult> {
+    const paced = this.callerPaced(url, opts)
     const session = await this.transientContext(url, opts)
     const page = await this.firstPage(session)
     const signal = opts.signal
@@ -1336,7 +1345,7 @@ export class BrowserService {
     try {
       fs.mkdirSync(opts.outDir, { recursive: true })
       page.setDefaultTimeout(25_000)
-      const response = await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: 30_000 }, session.claim, signal)
+      const response = await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: 30_000 }, session.claim, signal, paced ? opts : undefined)
       await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => {})
       await applyRuleSteps(page, session.rulePack)
       if (screenshotPath) await page.screenshot({ path: screenshotPath, fullPage: true })
@@ -1395,7 +1404,7 @@ export class BrowserService {
       page.setDefaultTimeout(25_000)
       let status = 0
       try {
-        const response = await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: Math.max(opts.navigationTimeoutMs ?? timeoutMs, timeoutMs) }, session.claim, signal, paced)
+        const response = await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: Math.max(opts.navigationTimeoutMs ?? timeoutMs, timeoutMs) }, session.claim, signal, paced ? opts : undefined)
         status = Number(response?.status?.() ?? 0)
       } catch (error) {
         check()

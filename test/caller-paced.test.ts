@@ -1,5 +1,5 @@
 /**
- * `pacedBy: 'caller'` on render / searchPage / searchResults: honored only with an authProfile that covers the host; then no 429/5xx retries
+ * `pacedBy: 'caller'` on render / snapshot / searchPage / searchResults: honored only with an authProfile that covers the host; then no 429/5xx retries
  * and no per-host delay of the usage governor. A fake browser counts navigations; nothing opens a real page.
  */
 import assert from 'node:assert/strict'
@@ -12,11 +12,12 @@ import { BrowserService } from '../src/browser-service.ts'
 
 const TIMEOUT = { timeout: 20_000 }
 
-function setup(status: number) {
+function setup(status: number, landed?: string) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-paced-'))
   const state = path.join(dir, 's.json')
   fs.writeFileSync(state, JSON.stringify({ cookies: [], origins: [] }))
   const gotos: number[] = []
+  const gate: { wait?: Promise<void> } = {}
   const svc = new BrowserService(resolveConfig({
     enabled: true, snapshotDir: dir,
     usagePolicy: { minDelayMs: 500, burst: 1, maxConcurrency: 2, retryLimit: 2, backoffBaseMs: 1, cooldownMs: 100 },
@@ -30,15 +31,15 @@ function setup(status: number) {
         async newPage() {
           return {
             on() {}, isClosed: () => false, async close() {}, mainFrame: () => ({}), url: () => 'https://own.test/', setDefaultTimeout() {},
-            async goto() { gotos.push(Date.now()); return { status: () => status, headers: () => ({}) } },
-            async waitForLoadState() {}, async waitForTimeout() {},
+            async goto() { gotos.push(Date.now()); await gate.wait; return { status: () => status, headers: () => ({}), ...landed ? { url: () => landed } : {} } },
+            async waitForLoadState() {}, async waitForTimeout() {}, async content() { return '<p>x</p>' },
             async evaluate() { return { title: 't', text: 'Too Many Requests', html: '', items: [], captcha: false, login: false, empty: true, listLike: 0, nodes: 1 } },
           }
         },
       }
     },
   }
-  return { svc, gotos }
+  return { svc, gotos, gate, dir }
 }
 
 const URL_OWN = 'https://own.test/api'
@@ -77,6 +78,59 @@ test('pacedBy caller is ignored without an authProfile, and for a host the login
   await anon.svc.close()
 })
 
+test('snapshot takes the option on the same terms: no retry of 429 / 5xx and no per-host delay when honored, the usual limits when not', TIMEOUT, async () => {
+  const snap = (t: ReturnType<typeof setup>, opts: Record<string, unknown>, url = URL_OWN) => t.svc.snapshot(url, [], { outDir: t.dir, screenshot: false, ...opts } as never)
+  for (const status of [429, 502, 503, 504]) {
+    const t = setup(status)
+    const shot = await snap(t, { authProfile: 'own', pacedBy: 'caller' })
+    assert.equal(t.gotos.length, 1, String(status))
+    assert.deepEqual(Object.keys(shot).sort(), ['htmlPath', 'text', 'title'], 'the result shape is unchanged')
+    await t.svc.close()
+  }
+  for (const opts of [{ pacedBy: 'caller' }, { authProfile: 'own' }]) {
+    const t = setup(429)
+    await snap(t, opts)
+    assert.equal(t.gotos.length, 3, JSON.stringify(opts))
+    await t.svc.close()
+  }
+  const outside = setup(429)
+  await assert.rejects(snap(outside, { authProfile: 'own', pacedBy: 'caller' }, 'https://other.test/x'), /not allowed/)
+  assert.equal(outside.gotos.length, 0)
+  await outside.svc.close()
+  const gap = async (opts: Record<string, unknown>) => {
+    const t = setup(200)
+    await snap(t, opts); await snap(t, opts)
+    await t.svc.close()
+    return t.gotos[1]! - t.gotos[0]!
+  }
+  assert.ok(await gap({ authProfile: 'own', pacedBy: 'caller' }) < 300)
+  assert.ok(await gap({ authProfile: 'own' }) >= 400)
+  assert.ok(await gap({ pacedBy: 'caller' }) >= 400, 'without a login file it is ignored')
+})
+
+test('a redirect that ends outside the login file\'s domains is not caller-paced: retries and the host cooldown apply as usual', TIMEOUT, async () => {
+  const spec = { id: 'own-x', label: 'x', url: () => URL_OWN, item: 'li', title: 'a', link: 'a' } as never
+  const opts = { authProfile: 'own', pacedBy: 'caller' } as const
+  const calls: Record<string, (t: ReturnType<typeof setup>) => Promise<unknown>> = {
+    render: t => t.svc.render(URL_OWN, [], opts),
+    snapshot: t => t.svc.snapshot(URL_OWN, [], { ...opts, outDir: t.dir, screenshot: false }),
+    searchPage: t => t.svc.searchPage(URL_OWN, spec, opts),
+    searchResults: t => t.svc.searchResults(URL_OWN, spec, opts),
+  }
+  for (const [name, call] of Object.entries(calls)) {
+    const away = setup(429, 'https://sso.other.test/login')
+    await call(away)
+    assert.equal(away.gotos.length, 3, name)
+    assert.ok((away.svc as any).usageGovernor.snapshot().backoffEvents > 0, name)
+    await away.svc.close()
+    const within = setup(429, 'https://sub.own.test/moved')
+    await call(within)
+    assert.equal(within.gotos.length, 1, name + ': a redirect within the domains stays with the caller')
+    assert.equal((within.svc as any).usageGovernor.snapshot().backoffEvents, 0, name)
+    await within.svc.close()
+  }
+})
+
 test('the per-host delay is skipped only when honored', TIMEOUT, async () => {
   const gap = async (opts: Record<string, unknown>) => {
     const t = setup(200)
@@ -103,4 +157,38 @@ test('searchPage and searchResults take the option too: no retry, and the 429 co
   await viaResults.svc.searchResults(URL_OWN, spec, { authProfile: 'own', pacedBy: 'caller' })
   assert.equal(viaResults.gotos.length, 1)
   await plain.svc.close(); await paced.svc.close(); await viaResults.svc.close()
+})
+
+test('a caller-paced call that waits for the global slot opens nothing once it is cancelled or the service is closed', TIMEOUT, async () => {
+  for (const how of ['cancel', 'close'] as const) {
+    const t = setup(200)
+    ;(t.svc as any).usageGovernor.policy.maxConcurrency = 1
+    let open!: () => void
+    t.gate.wait = new Promise(resolve => { open = resolve })
+    const front = t.svc.render(URL_OWN, [], { authProfile: 'own', pacedBy: 'caller' }).catch(error => error)
+    while (t.gotos.length < 1) await new Promise(resolve => setTimeout(resolve, 5))
+    const control = new AbortController()
+    const behind = t.svc.render(URL_OWN, [], { authProfile: 'own', pacedBy: 'caller', signal: control.signal }).catch(error => error)
+    await new Promise(resolve => setTimeout(resolve, 50))
+    const closed = how === 'cancel' ? control.abort() : t.svc.close()
+    assert.ok(await behind instanceof Error, how)
+    open()
+    await front; await closed
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.equal(t.gotos.length, 1, how)
+    await t.svc.close()
+  }
+})
+
+test('a login file that another process takes out of the policy is gone for the next call', TIMEOUT, async () => {
+  const t = setup(200)
+  const store = (t.svc as any).policyStore
+  assert.equal(t.svc.authProfileView('own')!.hasStorageState, true)
+  const before = store.effective.bind(store)
+  store.refresh = () => true
+  store.effective = () => ({ ...before(), authProfiles: {} })
+  assert.equal(t.svc.authProfileView('own'), undefined)
+  t.svc.reportLoginOutcome({ profile: 'auth:own', platform: 'wiki', action: 'search', outcome: 'ok' })
+  assert.equal((await t.svc.loginProfiles()).authLogins, undefined)
+  await t.svc.close()
 })
