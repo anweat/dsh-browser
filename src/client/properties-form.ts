@@ -75,7 +75,8 @@ export const PROPERTY_KEYS: ReadonlySet<string> = new Set(PROPERTY_FIELDS.map(fi
 export const ELSEWHERE_KEYS: Readonly<Record<string, string>> = {
   enabled: 'the "automation freedom" controls', automationMode: 'the "automation freedom" controls', toolSurface: 'the "automation freedom" controls', opencliEnabled: 'the "automation freedom" controls',
   usagePolicy: 'the usage buffer JSON box', automationAssets: 'the automation asset policy JSON box', prompts: 'the prompt text section',
-  authProfiles: 'the login profiles list', loginProfiles: 'the OpenCLI login profiles section', defaultLoginProfile: 'the OpenCLI login profiles section', rulePacks: 'the configuration file (hash-pinned rule packs)',
+  authProfiles: 'the login profiles list', loginProfiles: 'the OpenCLI login profiles section', defaultLoginProfile: 'the OpenCLI login profiles section',
+  loginStrategies: 'the OpenCLI login profiles section', loginScope: 'the OpenCLI login profiles section', siteRates: 'the OpenCLI login profiles section', warmTabs: 'the OpenCLI login profiles section', rulePacks: 'the configuration file (hash-pinned rule packs)',
 }
 
 export interface LineIssue {

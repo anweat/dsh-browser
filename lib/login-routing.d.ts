@@ -1,0 +1,87 @@
+/**
+ * OpenCLI login routing: which login profiles a platform search may try and in which order (`loginStrategies`,
+ * `loginScope`), how fast one profile may search one site (`siteRates`) and whether warm tabs are kept (`warmTabs`).
+ * Pure rules, no I/O: reading the four settings, and building a {@link LoginPlan} from them plus what is known of each
+ * candidate.
+ *
+ * Failover never switches on a captcha, a risk-control page or a rate limit: another account would only be a way
+ * around the site's protection. Only "not connected" and "needs login" move on to the next candidate, and that
+ * switching is done by the caller (Web Search Pro) from the plan this module builds.
+ * @module dsh-browser/login-routing
+ */
+import { type LoginStrategyMode } from './config-rules.ts';
+import type { Connected } from './login-connectivity.ts';
+import { type ResolvedLoginProfiles } from './login-profiles.ts';
+export interface LoginStrategy {
+    mode: LoginStrategyMode;
+    profiles: string[];
+}
+export interface SiteRate {
+    minIntervalMs: number;
+    maxIntervalMs: number;
+}
+export interface WarmTabsConfig {
+    enabled: boolean;
+    idleSeconds: number;
+}
+export interface ResolvedLoginRouting {
+    strategies: Record<string, LoginStrategy>;
+    /** The user's default scope (profile ids that exist); empty = none. */
+    scope: string[];
+    rates: Record<string, SiteRate>;
+    warm: WarmTabsConfig;
+    warnings: string[];
+}
+export interface LoginRoutingInput {
+    strategies?: unknown;
+    scope?: unknown;
+    rates?: unknown;
+    warm?: unknown;
+}
+/**
+ * Read the four settings against the profiles that exist. Never throws: an entry that is refused is dropped and
+ * reported in `warnings`; ids that name no profile are dropped.
+ */
+export declare function resolveLoginRouting(input: LoginRoutingInput, profileIds: readonly string[]): ResolvedLoginRouting;
+/** The pacing of a platform: its own entry, else the default. */
+export declare function rateFor(routing: ResolvedLoginRouting, platform: string): SiteRate;
+/** How long a "needs login" seen by a search or a check keeps a candidate out of the plan. */
+export declare const NEEDS_LOGIN_SKIP_MS: number;
+export interface LoginPlanCandidate {
+    id: string;
+    label: string;
+    opencliProfile?: string;
+    skip?: {
+        reason: 'disconnected' | 'needs_login';
+        since?: string;
+    };
+}
+export interface LoginPlan {
+    /** `single` = the platform has no strategy: the profile the M1 rule picks. */
+    mode: 'fixed' | 'failover' | 'single';
+    /** In the order to try; empty when no profile is configured. */
+    candidates: LoginPlanCandidate[];
+    scope: {
+        source: 'user' | 'model' | 'none';
+        profiles: string[]; /** Ids the model gave that were not used (outside the user's scope, or unknown). */
+        ignored?: string[];
+    };
+    /** Whether warm tabs are on (`warmTabs.enabled`). */
+    warm: boolean;
+    note?: string;
+}
+export interface PlanFacts {
+    profiles: ResolvedLoginProfiles;
+    routing: ResolvedLoginRouting;
+    platform: string;
+    /** The scope the model asked for (not trusted: unknown ids and ids outside the user's scope are ignored). */
+    modelScope?: unknown;
+    connected: (profile: string) => Connected;
+    /** The state a search or check last saw for (profile, platform, search). */
+    lastSearch: (profile: string) => {
+        state: string;
+        at: string;
+    } | undefined;
+    now: number;
+}
+export declare function buildLoginPlan(facts: PlanFacts): LoginPlan;

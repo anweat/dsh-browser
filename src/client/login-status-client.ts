@@ -5,7 +5,7 @@ import { localStore } from './automation-assets-client.ts'
 /** What `loginProfiles` reports (see BrowserService.loginProfiles); the card shows it and never writes it. */
 export interface LoginStatusRowView { platform: string; action: string; state: string; evidence: 'observed' | 'checked'; at: string; lastOkAt?: string; code?: string }
 export interface LoginProfileViewRow {
-  id: string; label: string; opencliProfile?: string; platforms: string[]; default: boolean
+  id: string; label: string; opencliProfile?: string; platforms: string[]; strategyPlatforms?: string[]; default: boolean
   connected: 'yes' | 'no' | 'unknown'; contextId?: string; status: LoginStatusRowView[]
 }
 export interface LoginProfilesViewState { defaultProfile?: string; profiles: LoginProfileViewRow[] }

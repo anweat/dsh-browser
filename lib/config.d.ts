@@ -12,6 +12,7 @@ import { type AutomationAssetPolicy, type AutomationAssetPolicyInput } from './a
 import { type ContextOptions, type ViewportMode } from './context-options.ts';
 import { MAX_DOWNLOAD_BYTES_LIMIT } from './config-rules.ts';
 import { type LoginProfileConfig, type ResolvedLoginProfiles } from './login-profiles.ts';
+import { type ResolvedLoginRouting } from './login-routing.ts';
 export { MAX_DOWNLOAD_BYTES_LIMIT };
 /** Schema keys that are not settings (see {@link MISPLACED_KEYS}); the settings card has no control for them. */
 export declare const MISPLACED_CONFIG_KEYS: readonly string[];
@@ -67,6 +68,23 @@ export interface Config {
     loginProfiles?: Record<string, LoginProfileConfig>;
     /** The login profile used for a platform no profile lists; must name an existing profile (the only profile is the default). */
     defaultLoginProfile?: string;
+    /** Per platform: which login profiles a search may try and in which order. `fixed` uses the first only; `failover` tries them in order. */
+    loginStrategies?: Record<string, {
+        mode: string;
+        profiles: string[];
+    }>;
+    /** The user's default scope: login profile ids a search may use. Empty = not limited. */
+    loginScope?: string[];
+    /** Per platform: the spacing between two searches of one profile on one site (default 2000-4000 ms; 0 and 0 = none). */
+    siteRates?: Record<string, {
+        minIntervalMs: number;
+        maxIntervalMs?: number;
+    }>;
+    /** Warm tabs: keep an OpenCLI site tab between searches, and release it after `idleSeconds` without a search. */
+    warmTabs?: {
+        enabled?: boolean;
+        idleSeconds?: number;
+    };
     /** Domain-scoped, hash-pinned browser enhancement packs. */
     rulePacks?: Record<string, RulePackConfig>;
     /** Explicit browser executable path override (rare). */
@@ -147,6 +165,10 @@ export interface ResolvedConfig {
     /** Live view of `loginProfiles` / `defaultLoginProfile` (a settings save applies without a restart): `current()` reads them at call time. */
     login: {
         current(): ResolvedLoginProfiles;
+    };
+    /** Live view of `loginStrategies`, `loginScope`, `siteRates` and `warmTabs`, checked against the current login profiles. */
+    routing: {
+        current(): ResolvedLoginRouting;
     };
     rulePacks: Record<string, RulePackConfig>;
     executablePath?: string;

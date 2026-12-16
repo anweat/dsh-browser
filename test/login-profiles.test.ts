@@ -403,7 +403,7 @@ test('rpc: loginProfiles and loginCheck answer with the shapes the card reads', 
   const call = (endpoint: string, payload: unknown = {}) => handler(endpoint, payload, new AbortController().signal, { id: 'p', ctx: {}, dispose: async () => {} }) as Promise<{ ok: boolean; value?: any; error?: any }>
   const view = await call('loginProfiles')
   assert.equal(view.ok, true)
-  assert.deepEqual(Object.keys(view.value.profiles[0]).sort(), ['connected', 'contextId', 'default', 'id', 'label', 'platforms', 'status'])
+  assert.deepEqual(Object.keys(view.value.profiles[0]).sort(), ['connected', 'contextId', 'default', 'id', 'label', 'platforms', 'status', 'strategyPlatforms'])
   t.answer(run(0, JSON.stringify({ logged_in: true })))
   const ok = await call('loginCheck', { profile: 'work', platform: 'zhihu' })
   assert.deepEqual([ok.ok, ok.value.ok, ok.value.state, typeof ok.value.message], [true, true, 'ready', 'string'])

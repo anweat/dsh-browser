@@ -20,6 +20,8 @@ export interface AliasFile {
 export type FetchLike = (url: string, init: {
     headers: Record<string, string>;
     signal: AbortSignal;
+    method?: string;
+    body?: string;
 }) => Promise<{
     ok: boolean;
     json(): Promise<unknown>;
@@ -46,6 +48,16 @@ export declare class DaemonReader {
         url?: string;
         timeoutMs?: number;
     });
+    /**
+     * What is cached, without waiting: the view and how old it is, or undefined when nothing was read yet. A caller that
+     * must not block (the login plan) uses this and calls {@link prime} to have it refreshed in the background.
+     */
+    peek(): {
+        view: DaemonView;
+        ageMs: number;
+    } | undefined;
+    /** Start a read in the background when the cache is cold or older than its lifetime. Never throws, never waits. */
+    prime(): void;
     read(): Promise<DaemonView>;
     private fetchOnce;
 }

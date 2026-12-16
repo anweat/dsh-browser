@@ -29,7 +29,7 @@ import { type UserscriptValidation } from './scripts.ts';
 import { type AutomationMode } from './freedom.ts';
 import { type OpencliCatalogFilter, type OpencliCatalogItem } from './opencli-catalog.ts';
 import { UsageGovernor } from './usage-policy.ts';
-import { type LoginCheckResult, type LoginProfilesView, type LoginSeams } from './login-service.ts';
+import { type LoginCheckResult, type LoginPlan, type LoginProfilesView, type LoginSeams, type SiteTurn } from './login-service.ts';
 import type { LoginAction, LoginOutcome } from './login-status.ts';
 import { type PlatformSpec, type SearchItem, type SearchPageResult } from './search-signals.ts';
 import { type AuditEntry, type ChangeMeta, type Direction, type PolicyChange, type PolicyDiff } from './policy-overlay.ts';
@@ -550,6 +550,28 @@ export declare class BrowserService {
         label: string;
         opencliProfile?: string;
     } | undefined;
+    /**
+     * How to run a platform search: candidates in try order (each marked when it should be skipped and why), the scope
+     * that applies and where it came from, and whether warm tabs are on. Async, with a budget: when the connection state is
+     * not cached (or older than 5 s) it awaits one shared daemon read for at most 800 ms, then falls back to the cache
+     * (at most two minutes old), else unknown (nothing skipped).
+     * Unknown profile ids in `scope`, and ids outside the user's `loginScope`, are ignored (see `scope.ignored`).
+     */
+    loginPlan(input: {
+        platform: string;
+        scope?: string[];
+    }): Promise<LoginPlan>;
+    /**
+     * Wait for this login profile's turn on this platform: one search at a time, in arrival order, and no sooner than the
+     * platform's `siteRates` spacing (default 2-4 s) after the previous start. Call `release()` when done (idempotent;
+     * a turn not released within 5 minutes is released by force). Rejects with code `SITE_BUSY` after 60 s of waiting, or
+     * with an AbortError when `signal` aborts.
+     */
+    siteTurn(input: {
+        platform: string;
+        profile: string;
+        signal?: AbortSignal;
+    }): Promise<SiteTurn>;
     /** Record what a search found for a login profile. Synchronous, never throws, ignores unknown profiles and bad input. */
     reportLoginOutcome(input: {
         profile: string;

@@ -15,6 +15,7 @@ import { type LineIssue } from './properties-form.ts';
 import { type PolicyFieldName } from './policy-fields.ts';
 import { type AuthProfileEntry } from './auth-profiles-form.ts';
 import { type LoginProfileEntry } from './login-profiles-form.ts';
+import { type RateEntry, type StrategyEntry, type WarmEntry } from './login-routing-form.ts';
 import { type PromptDefaults, type PromptExtraEntry, type PromptExtraKind, type PromptExtraValue, type PromptTextFieldId } from './prompts-form.ts';
 export type SectionField = 'enabled' | 'automationMode' | 'toolSurface' | 'browserRuntime' | 'channel' | 'headless' | 'opencliEnabled' | 'autoInstall' | 'storageStatePath' | 'defaultAuthProfile' | 'defaultLoginProfile' | 'executablePath' | 'snapshotDir' | 'verbose' | 'cdpPort' | 'maxSessions' | 'downloadDir' | 'downloadMaxBytes' | 'allowPrivateHosts' | 'viewportMode' | 'viewportWidth' | 'viewportHeight' | 'userAgent' | 'locale' | 'timezoneId' | 'proxyServer' | 'proxyBypass';
 /** Retained name for callers that predate the section/JSON split. */
@@ -126,6 +127,12 @@ export declare class BrowserSettingsController {
         removeAuthProfile: (id: string) => void;
         saveLoginProfile: (id: string, entry: LoginProfileEntry) => void;
         removeLoginProfile: (id: string) => void;
+        saveLoginStrategy: (platform: string, entry: StrategyEntry) => void;
+        removeLoginStrategy: (platform: string) => void;
+        setLoginScope: (ids: string[]) => void;
+        saveSiteRate: (platform: string, entry: RateEntry) => void;
+        removeSiteRate: (platform: string) => void;
+        setWarmTabs: (entry: WarmEntry) => void;
         resetPromptExtras: () => void;
         setPromptExtra: (kind: PromptExtraKind, key: string, value: PromptExtraValue | undefined) => void;
         hooks: {
@@ -199,6 +206,15 @@ export declare class BrowserSettingsController {
     saveLoginProfile(id: string, entry: LoginProfileEntry): void;
     /** Remove one login profile; a default that named it is cleared with it, so the save is not left pointing at nothing. */
     removeLoginProfile(id: string): void;
+    private stageStrategies;
+    saveLoginStrategy(platform: string, entry: StrategyEntry): void;
+    removeLoginStrategy(platform: string): void;
+    /** Stage the user's scope; an empty list clears the setting (not limited). */
+    setLoginScope(ids: string[]): void;
+    private stageRates;
+    saveSiteRate(platform: string, entry: RateEntry): void;
+    removeSiteRate(platform: string): void;
+    setWarmTabs(entry: WarmEntry): void;
     snapshot(): BrowserCardState;
     dispose(): void;
     private project;

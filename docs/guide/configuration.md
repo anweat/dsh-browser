@@ -60,6 +60,12 @@
             opencliProfile: work # OpenCLI 的别名或 contextId（--profile 的值），无空白、不以 - 开头；省略 = OpenCLI 自己的默认 profile
             platforms: [zhihu, weibo] # 已登录的平台 id（Web Search Pro 的平台 id，小写），最多 50 个
         defaultLoginProfile: work # 没有 profile 列出的平台用它；必须是上面的某个名称；只有一个 profile 时它自动是默认
+        loginStrategies:         # 平台 → 试哪些 profile：fixed 只用第一个，failover 按顺序试（不会因验证码、风控、限流换号）
+          zhihu: { mode: failover, profiles: [work, home] } # 1–8 个上面已有的名称
+        loginScope: [work]       # 你设的默认范围：搜索只在这些 profile 里选；留空 = 不限定
+        siteRates:               # 同一 profile 搜同一站点，两次开始的最小间隔（毫秒，0–600000）；没写的平台默认 2000–4000，0/0 不限
+          zhihu: { minIntervalMs: 3000, maxIntervalMs: 6000 }
+        warmTabs: { enabled: true, idleSeconds: 300 } # 保留标签页，空闲 30–3600 秒后释放
         rulePacks:               # 域名限定、哈希固定的页面增强包；结构复杂，只在配置文件里编辑
           forum-enhanced:
             matches: [example.com]
