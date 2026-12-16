@@ -27,6 +27,13 @@ test('results win and need two equal counts in a row; a growing list keeps waiti
   assert.ok(growing.at >= 600, 'it waited until the count stopped growing: ' + growing.at)
 })
 
+test('a result count that never settles ends at the time limit with what is there', () => {
+  const flicker = run(t => sample({ items: (t / POLL_MS) % 2 ? [item(1)] : [item(1), item(2)] }), { maxMs: 30_000 })
+  assert.equal(flicker.verdict?.state, 'ok')
+  assert.match(flicker.verdict!.detail, /still changing at the time limit/)
+  assert.ok(flicker.at >= 12_000 && flicker.at <= 12_000 + POLL_MS, String(flicker.at))
+})
+
 test('results beat every negative signal, including a login box, a captcha, an empty note and an error status', () => {
   for (const status of [0, 403, 500, 401]) {
     const { verdict } = run(() => sample({ items: [item(1)], login: true, captcha: true, empty: true }), { status })

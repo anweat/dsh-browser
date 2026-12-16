@@ -269,6 +269,8 @@ export class SearchJudge {
         for (const key of ORDER) delete this.since[key]
         this.noteNodes(sample.nodes, now)
         if (this.stable >= 2) return { state: 'ok', detail: `found ${sample.items.length} result items and the count was stable` }
+        // A count that goes up and down for ever must not hold the page (and the login file) past the time limit; the results are there all the same.
+        if (now >= this.opts.deadlineAt) return { state: 'ok', detail: `found ${sample.items.length} result items; the count was still changing at the time limit` }
         return undefined
       }
       this.lastCount = 0

@@ -116,6 +116,8 @@ async function startSite() {
         case 'divdrift': return html(NAV + '<main><div>' + Array.from({ length: 7 }, (_, i) => `<div class="c${i}x"><h3><a href="/item/${i}">A plain div result title ${i}</a></h3></div>`).join('') + '</div></main><footer><a href="/terms/of/use">Terms of use</a></footer>')
         case 'emptyrecs': return html(NAV + '<main><p>没有找到相关结果</p><section><h4>猜你喜欢</h4>' + Array.from({ length: 6 }, (_, i) => `<div><a href="/rec/${i}">Recommended read number ${i}</a></div>`).join('') + '</section></main>')
         case 'cfscriptempty': return html(NAV + '<main><p>没有找到相关结果</p><script src="/cdn-cgi/challenge-platform/h/b/scripts/jsd/main.js"></script></main>')
+        case 'flicker': return html(`<div id=root></div><script>const two=${JSON.stringify(results(2))},one=${JSON.stringify(results(1))};let n=0;const root=document.getElementById('root');const real=document.querySelectorAll.bind(document);document.querySelectorAll=(q)=>{if(q==='.item')root.innerHTML=n++%2?one:two;return real(q)}</script>`)
+        case 'stuck': return html('<p>x</p><script>setTimeout(()=>{for(;;);},300)</script>')
         case 'hang': return // never answers
         default: return html('?')
       }
@@ -154,7 +156,7 @@ describe('login state and searchPage in a real browser', { skip: detection.ok ? 
       usagePolicy: { minDelayMs: 0, burst: 20, maxConcurrency: 2, retryLimit: 0 },
       authProfiles: {
         shareda: profile('shared', 'sa'), sharedb: profile('shared', 'sb'),
-        kick: profile('kick', 'kick'), rot: profile('rot', 'rot'), idb: profile('idb', 'idb'), fail: profile('fail', 'fail'), live: profile('live', 'live'),
+        kick: profile('kick', 'kick'), rot: profile('rot', 'rot'), idb: profile('idb', 'idb'), fail: profile('fail', 'fail'), live: profile('live', 'live'), busy: profile('busy', 'busy'),
       },
     })
   })
@@ -251,6 +253,20 @@ describe('login state and searchPage in a real browser', { skip: detection.ok ? 
     assert.match(rendered.text, /forbidden/)
     assert.equal(fs.readFileSync(files('live'), 'utf8'), before)
   })
+
+  for (const [kind, why] of [['flicker', 'the result count alternates for ever'], ['stuck', 'the page stops answering']] as const) {
+    it(`a search gives the login file up at its time limit when ${why}, and the next one gets it`, { timeout: 40_000 }, async () => {
+      await login('busy', 'busy')
+      const started = Date.now()
+      const first = harness.service.searchPage(site.at('busy', '/v?k=' + kind), SPEC, { authProfile: 'busy', timeoutMs: 2_000 })
+      const second = harness.service.searchPage(site.at('busy', '/v?k=ok'), SPEC, { authProfile: 'busy', timeoutMs: 2_000 }).then(answer => ({ answer, after: Date.now() - started }))
+      const { state, items } = await first
+      if (kind === 'flicker') { assert.equal(state, 'ok'); assert.ok(items.length >= 1) } else assert.equal(state, 'empty_unconfirmed')
+      const next = await second
+      assert.equal(next.answer.state, 'ok')
+      assert.ok(next.after < 20_000, String(next.after))
+    })
+  }
 
   describe('searchPage', () => {
     const cases: { kind: string; state: string; maxMs?: number; minMs?: number; opts?: Record<string, unknown>; spec?: PlatformSpec; why: string }[] = [

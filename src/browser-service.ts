@@ -85,10 +85,16 @@ async function settleWithin(promises: readonly Promise<unknown>[], ms: number): 
 /** How long one look at a page may take: a script that never returns must not hold a login file. */
 const PAGE_READ_MS = 5_000
 
+/** The same for reading the whole content of a page. */
+const PAGE_CONTENT_MS = 30_000
+
 /** `page.evaluate` has no time limit of its own. */
-async function evaluateWithin(page: any, expression: string, ms: number): Promise<unknown> {
+const evaluateWithin = (page: any, expression: string, ms: number): Promise<unknown> => answerWithin(page.evaluate(expression), ms)
+
+/** What a page was asked, or an error when it does not answer in time. */
+async function answerWithin<T>(asked: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
-  const read = Promise.resolve(page.evaluate(expression))
+  const read = Promise.resolve(asked)
   read.catch(() => {})
   try {
     return await Promise.race([read, new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error('the page did not answer in time')), ms) })])
@@ -382,7 +388,7 @@ function capText(text: string, maxChars: number): string {
 }
 
 function evaluateExtractor(page: any, rules: readonly RenderRule[]): Promise<any> {
-  return page.evaluate('(' + EXTRACTOR_FN + ')(' + JSON.stringify(rules) + ')')
+  return evaluateWithin(page, '(' + EXTRACTOR_FN + ')(' + JSON.stringify(rules) + ')', PAGE_CONTENT_MS)
 }
 
 function storageStateOptions(statePath: string | undefined, label: string, allowMissing = false): { storageState?: string } {
@@ -1299,8 +1305,10 @@ export class BrowserService {
     const turn = { order: ++this.saveClock, ledger }
     const done = (async () => {
       if (page) await page.close().catch(() => {})
-      const refused = record?.note
-      if (refused?.kind === 'refused') return report('skipped', refused.reason)
+      // A page whose script never returns would hold up the reading of the state, and with it the file. Closed, it cannot answer anything new either.
+      if (record) await Promise.all((context.pages?.() ?? []).map((open: any) => open.close().catch(() => {})))
+      const answer: AnswerNote = record?.note ?? { kind: 'normal' }
+      if (answer.kind === 'refused') return report('skipped', answer.reason)
       let state: StorageState
       try {
         const read = await readContextState(context)
@@ -1315,9 +1323,6 @@ export class BrowserService {
         throw failure
       }
       lease.check()
-      // Asked again: the page was still open while its state was read.
-      const answer: AnswerNote = record?.note ?? { kind: 'normal' }
-      if (answer.kind === 'refused') return report('skipped', answer.reason)
       if (answer.kind === 'normal' && answer.wall && lostCookies(baseline, state)) return report('skipped', 'a login or captcha page, and the state lost cookies')
       if (answer.kind === 'failed') state = withoutLosses(baseline, state)
       try {
@@ -1414,7 +1419,7 @@ export class BrowserService {
       await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => {})
       await applyRuleSteps(page, session.rulePack)
       if (screenshotPath) await page.screenshot({ path: screenshotPath, fullPage: true })
-      const html = await page.content()
+      const html = await answerWithin<string>(page.content(), PAGE_CONTENT_MS)
       fs.writeFileSync(htmlPath, html, 'utf8')
       const data = await evaluateExtractor(page, rules)
       const finalUrl = landedUrl(page)
@@ -1481,7 +1486,8 @@ export class BrowserService {
       await applyRuleSteps(page, session.rulePack)
       if (opts.waitMs) await page.waitForTimeout(opts.waitMs)
       // The judge's budget starts here, when navigation (and any wait the governor imposed on it) is over.
-      const judge = new SearchJudge({ ...status ? { status } : {}, startedAt: Date.now(), deadlineAt: Date.now() + timeoutMs })
+      const deadlineAt = Date.now() + timeoutMs
+      const judge = new SearchJudge({ ...status ? { status } : {}, startedAt: Date.now(), deadlineAt })
       const expression = signalsExpression(spec)
       let verdict: Verdict | undefined = judge.immediate()
       let items: SearchItem[] = []
@@ -1489,7 +1495,7 @@ export class BrowserService {
         check()
         if (page.isClosed?.()) { verdict = { state: 'empty_unconfirmed', detail: 'the page was closed before it settled' }; break }
         let raw: unknown
-        try { raw = await page.evaluate(expression) } catch (error) {
+        try { raw = await evaluateWithin(page, expression, Math.max(deadlineAt - Date.now(), 500)) } catch (error) {
           // A navigation in flight destroys the execution context: read again. A selector the page cannot parse is the caller's mistake.
           if (/not a valid selector|SyntaxError|is not a valid/i.test(String(error))) throw new Error('browser platform search selector is invalid: ' + String(error).slice(0, 200))
         }
@@ -1503,7 +1509,7 @@ export class BrowserService {
         await page.mouse?.wheel(0, 2000).catch(() => {})
         await page.waitForTimeout(800)
         try {
-          const more = normalizeSample(await page.evaluate(expression))
+          const more = normalizeSample(await evaluateWithin(page, expression, PAGE_READ_MS))
           if (more && more.items.length >= items.length) items = more.items
         } catch { /* keep what was read before the scroll */ }
       }
