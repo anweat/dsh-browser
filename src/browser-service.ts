@@ -34,6 +34,7 @@ import { BUILTIN_SCRIPTS, builtinScript, executeUserscript, validateUserscript, 
 import { configuredBrowserActions, configuredBrowserTools, type AutomationMode } from './freedom.ts'
 import { filterOpencliCatalog, parseOpencliCatalog, type OpencliCatalogFilter, type OpencliCatalogItem } from './opencli-catalog.ts'
 import { UsageGovernor } from './usage-policy.ts'
+import { DEFAULT_SEARCH_TIMEOUT_MS, MAX_RESULTS, POLL_MS, SearchJudge, navigationFailure, normalizeSample, signalsExpression, stripUrl, type PlatformSpec, type SearchItem, type SearchPageResult, type Verdict } from './search-signals.ts'
 import { PolicyOverlayStore, domainBase, type AuditEntry, type ChangeMeta, type Direction, type PolicyChange, type PolicyDiff } from './policy-overlay.ts'
 import { installDialogGuard } from './dialogs.ts'
 import { Lease, type Claim } from './lease.ts'
@@ -97,19 +98,7 @@ export interface SnapshotResult {
   usedRule?: string
 }
 
-/** Structural platform-search spec (matches web-search-pro's PlatformSearchSpec). */
-export interface PlatformSpec {
-  item: string
-  title: string
-  link: string
-  text?: string
-}
-
-export interface SearchItem {
-  url: string
-  title: string
-  snippet?: string
-}
+export type { PlatformSpec, SearchItem, SearchPageState, SearchPageResult } from './search-signals.ts'
 
 export interface InteractiveState {
   url: string
@@ -324,26 +313,6 @@ const EXTRACTOR_FN = `(ruleList) => {
   return { title, text, html: doc.documentElement.outerHTML.slice(0, 2000000), usedRule: rule ? rule.hostname : null }
 }`
 
-/** Platform search-page list extractor (runs in the page). */
-const LIST_EXTRACTOR = `(spec) => {
-  const items = []
-  const nodes = document.querySelectorAll(spec.item)
-  for (let i = 0; i < nodes.length && items.length < 20; i++) {
-    const el = nodes[i]
-    const titleEl = spec.title ? el.querySelector(spec.title) : null
-    const linkEl = spec.link ? el.querySelector(spec.link) : null
-    const textEl = spec.text ? el.querySelector(spec.text) : null
-    const title = (titleEl ? titleEl.textContent : el.textContent || '').trim().replace(/\\s+/g, ' ')
-    let url = linkEl ? (linkEl.href || linkEl.getAttribute('href') || '') : ''
-    if (url && url.startsWith('/')) url = location.origin + url
-    if (!url && linkEl === null && titleEl) { const a = titleEl.closest ? titleEl.closest('a') : null; if (a) url = a.href }
-    const snippet = textEl ? (textEl.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 300) : ''
-    if (!url || !title || title.length < 2) continue
-    items.push({ url, title, snippet })
-  }
-  return items
-}`
-
 const CRAWL_EXTRACTOR = `(maxChars) => {
   const root = document.querySelector('article, main, [role="main"]') || document.body
   const text = ((root && (root.innerText || root.textContent)) || '').replace(/\\n{3,}/g, '\\n\\n').trim().slice(0, maxChars)
@@ -365,10 +334,6 @@ function uid(): string {
 function capText(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text
   return text.slice(0, maxChars) + '\n\n(Content truncated at ' + maxChars + ' characters.)'
-}
-
-function specArg(spec: PlatformSpec): Record<string, unknown> {
-  return { item: spec.item, title: spec.title, link: spec.link, text: spec.text ?? '' }
 }
 
 function evaluateExtractor(page: any, rules: readonly RenderRule[]): Promise<any> {
@@ -495,6 +460,17 @@ const callOptions = ({ session, signal, deadlineAt }: CallOptions): CallOptions 
 /** `ms`, or less when the caller's deadline is nearer. Ends a little before it, so that the action cannot outlast the report. */
 function timeLeft(ms: number, opts: CallOptions): number {
   return opts.deadlineAt === undefined ? ms : Math.max(1, Math.min(ms, opts.deadlineAt - Date.now() - 100))
+}
+
+interface SearchOptions { signal?: AbortSignal; count?: number; waitMs?: number; cookies?: { name: string; value: string; domain: string; path: string }[]; authProfile?: string; rulePack?: string }
+
+export interface SearchPageOptions extends SearchOptions {
+  /** How long to wait for a verdict once navigation is over (default 12 s); also the navigation limit. */
+  timeoutMs?: number
+  /** Navigation limit when it should be longer than `timeoutMs` (searchResults keeps its 30 s). */
+  navigationTimeoutMs?: number
+  /** Answer `rate_limited` at once, instead of waiting, when the usage governor holds this host longer than `timeoutMs` because of an earlier error. searchResults turns this off. */
+  failFastOnCooldown?: boolean
 }
 
 interface EnsurePageOptions extends CallOptions { authProfile?: string; rulePack?: string; context?: ContextOptions; hosts?: readonly string[] }
@@ -1266,39 +1242,90 @@ export class BrowserService {
     }
   }
 
-  async searchResults(
-    url: string,
-    spec: PlatformSpec,
-    opts: { signal?: AbortSignal; count?: number; waitMs?: number; cookies?: { name: string; value: string; domain: string; path: string }[]; authProfile?: string; rulePack?: string } = {},
-  ): Promise<SearchItem[]> {
+  /**
+   * A platform search page with a state instead of a guess (the contract with web-search-pro). Waiting is a race between
+   * signals, not a fixed sleep: the first decisive reading ends it. Cancellation, a service that was closed and
+   * configuration errors (unknown profile, domain not allowed) throw; everything a site or the network does comes back
+   * as `state`.
+   */
+  async searchPage(url: string, spec: PlatformSpec, opts: SearchPageOptions = {}): Promise<SearchPageResult> {
+    const started = Date.now()
+    const timeoutMs = Math.min(Math.max(opts.timeoutMs ?? DEFAULT_SEARCH_TIMEOUT_MS, 1_000), 120_000)
+    const want = Math.min(Math.max(opts.count ?? 8, 1), MAX_RESULTS)
+    if (opts.failFastOnCooldown !== false) {
+      const held = this.usageGovernor.cooldownRemainingMs(url)
+      if (held > timeoutMs) {
+        return { state: 'rate_limited', items: [], tookMs: Date.now() - started, detail: `the usage governor holds this host for another ${Math.ceil(held / 1000)} s after an earlier error (cooldown), longer than the ${Math.round(timeoutMs / 1000)} s limit`, ...opts.authProfile ? { authProfile: opts.authProfile } : {} }
+      }
+    }
     const session = await this.transientContext(url, opts)
+    const { signal } = opts
+    /** Whoever waited may find the service closed, the login profile taken away or the call cancelled: none of that is the site's doing. */
+    const check = () => { session.claim.check(); signal?.throwIfAborted() }
     if (opts.cookies?.length) await session.context.addCookies(opts.cookies).catch(() => {})
     const page = await this.firstPage(session)
-    const signal = opts.signal
     const onAbort = () => void page.close().catch(() => {})
     if (signal?.aborted) onAbort()
     else signal?.addEventListener('abort', onAbort)
+    const finish = (verdict: Pick<SearchPageResult, 'state' | 'detail'>, items: SearchItem[] = [], status?: number): SearchPageResult => {
+      const finalUrl = page.isClosed?.() ? undefined : stripUrl(page.url())
+      return { state: verdict.state, items, tookMs: Date.now() - started, ...status ? { status } : {}, ...finalUrl ? { finalUrl } : {}, detail: verdict.detail, ...session.profile ? { authProfile: session.profile.id } : {} }
+    }
     try {
       page.setDefaultTimeout(25_000)
-      await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: 30_000 }, session.claim, signal)
-      await page.waitForLoadState('networkidle', { timeout: 8_000 }).catch(() => {})
+      let status = 0
+      try {
+        const response = await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: Math.max(opts.navigationTimeoutMs ?? timeoutMs, timeoutMs) }, session.claim, signal)
+        status = Number(response?.status?.() ?? 0)
+      } catch (error) {
+        check()
+        return finish(navigationFailure(error))
+      }
+      check()
       await applyRuleSteps(page, session.rulePack)
       if (opts.waitMs) await page.waitForTimeout(opts.waitMs)
-      await page.mouse?.wheel(0, 2000).catch(() => {})
-      await page.waitForTimeout(800)
-      const data = await page.evaluate('(' + LIST_EXTRACTOR + ')(' + JSON.stringify(specArg(spec)) + ')')
-      const rows = Array.isArray(data) ? data : []
-      return rows.slice(0, Math.min(Math.max(opts.count ?? 8, 1), 20)).map((r: any) => ({
-        url: String(r.url ?? ''),
-        title: String(r.title ?? ''),
-        ...r.snippet ? { snippet: String(r.snippet) } : {},
-      }))
+      // The judge's budget starts here, when navigation (and any wait the governor imposed on it) is over.
+      const judge = new SearchJudge({ ...status ? { status } : {}, startedAt: Date.now(), deadlineAt: Date.now() + timeoutMs })
+      const expression = signalsExpression(spec)
+      let verdict: Verdict | undefined = judge.immediate()
+      let items: SearchItem[] = []
+      while (!verdict) {
+        check()
+        if (page.isClosed?.()) { verdict = { state: 'empty_unconfirmed', detail: 'the page was closed before it settled' }; break }
+        let raw: unknown
+        try { raw = await page.evaluate(expression) } catch (error) {
+          // A navigation in flight destroys the execution context: read again. A selector the page cannot parse is the caller's mistake.
+          if (/not a valid selector|SyntaxError|is not a valid/i.test(String(error))) throw new Error('browser platform search selector is invalid: ' + String(error).slice(0, 200))
+        }
+        const sample = normalizeSample(raw)
+        verdict = judge.observe(sample, Date.now())
+        if (verdict?.state === 'ok') items = sample!.items
+        if (!verdict) await new Promise<void>(resolve => setTimeout(resolve, POLL_MS))
+      }
+      if (verdict.state === 'ok' && items.length < want) {
+        // Lazy lists load on scroll: one scroll, then read again and keep the longer list.
+        await page.mouse?.wheel(0, 2000).catch(() => {})
+        await page.waitForTimeout(800)
+        try {
+          const more = normalizeSample(await page.evaluate(expression))
+          if (more && more.items.length >= items.length) items = more.items
+        } catch { /* keep what was read before the scroll */ }
+      }
+      check()
+      return finish(verdict, verdict.state === 'ok' ? items.slice(0, want) : [], status)
     } catch (error) {
       throw new Error('browser platform search failed for ' + url + ': ' + String(error).slice(0, 300))
     } finally {
       signal?.removeEventListener('abort', onAbort)
       await this.endContext(session.context)
     }
+  }
+
+  /** The items of {@link searchPage}: an empty list for any page that has none, and a throw when the page could not be loaded. */
+  async searchResults(url: string, spec: PlatformSpec, opts: SearchOptions = {}): Promise<SearchItem[]> {
+    const found = await this.searchPage(url, spec, { ...opts, navigationTimeoutMs: 30_000, failFastOnCooldown: false })
+    if (found.state === 'network' || found.state === 'timeout') throw new Error('browser platform search failed for ' + url + ': ' + (found.detail ?? found.state))
+    return found.items
   }
 
   // ── opencli (optional) ───────────────────────────────────────────────────────
