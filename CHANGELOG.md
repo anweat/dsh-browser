@@ -33,6 +33,7 @@ DSH Desktop 上的升级方式见 [README 的 Desktop 安装](README.md#安装)�
 
 - **`searchPage`**：和 `searchResults` 用同一套抓取，另外返回 `state`（`ok` / `empty` / `needs_login` / `captcha` / `blocked` / `rate_limited` / `layout_changed` / `site_error` / `network` / `timeout` 等）、状态码和原因，不再把登录页当成“没有结果”。
 - **OpenCLI 1.8 和 2.x 都支持**；`runtime.status` 和 standalone 的 `browser.index` 显示 `opencliVersion`，装了不支持的版本时给出 `opencliUnsupported`。
+- **OpenCLI 登录 profile**（`loginProfiles` / `defaultLoginProfile`，默认空，即关闭）：声明哪个 Chrome profile 登录了哪些平台，Web Search Pro 的平台搜索按平台选用。设置卡片显示连接状态和每个平台上次的结果，可手动检查一个平台。只存状态和时间，不存账号信息。
 
 **已知限制**：交互会话不参加上面的排队，和一次性操作同时用一个档案时，仍可能用到同一个一次性 token。见[登录态复用](docs/guide/login-and-opencli.md#persiststate-怎么回写)。
 

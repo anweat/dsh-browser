@@ -103,5 +103,29 @@ export function checkAbsoluteDirectory(value: unknown, label: string, fail: Fail
   return text
 }
 
+// -- OpenCLI login profiles (`loginProfiles`): the rules the server and the settings card share --------------------
+
+export const LOGIN_PROFILE_ID = /^[a-z0-9_-]{1,32}$/
+export const LOGIN_PLATFORM_ID = /^[a-z0-9_-]{1,32}$/
+export const LOGIN_MAX_PROFILES = 16
+export const LOGIN_MAX_PLATFORMS = 50
+export const LOGIN_LABEL_MAX = 40
+export const LOGIN_OPENCLI_PROFILE_MAX = 64
+
+/** One OpenCLI profile alias or contextId: trimmed, 1-64 characters, no whitespace, not starting with `-` (it is passed to `--profile`). */
+export function checkOpencliProfile(value: unknown, label: string, fail: Fail): string {
+  const text = typeof value === 'string' ? value.trim() : ''
+  if (!text || text.length > LOGIN_OPENCLI_PROFILE_MAX || /\s/.test(text) || CONTROL.test(text) || text.startsWith('-')) {
+    fail(`${label} must be 1 to ${LOGIN_OPENCLI_PROFILE_MAX} characters without whitespace and not starting with "-"`)
+  }
+  return text
+}
+
+export function checkLoginLabel(value: unknown, label: string, fail: Fail): string {
+  const text = typeof value === 'string' ? value.trim() : ''
+  if (!text || text.length > LOGIN_LABEL_MAX || CONTROL.test(text)) fail(`${label} must be 1 to ${LOGIN_LABEL_MAX} characters`)
+  return text
+}
+
 /** The Fail type for callers that do not import it separately. */
 export type RuleFail = Fail

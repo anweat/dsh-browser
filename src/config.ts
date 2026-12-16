@@ -16,6 +16,7 @@ import { promptsSource, type PromptsSource } from './prompts.ts'
 import { resolveAutomationAssetPolicy, type AutomationAssetPolicy, type AutomationAssetPolicyInput } from './automation-assets.ts'
 import { VIEWPORT_LIMITS, VIEWPORT_MODES, configProblem, resolveContextDefaults, type ContextOptions, type ViewportMode } from './context-options.ts'
 import { MAX_DOWNLOAD_BYTES_LIMIT, checkAbsoluteDirectory } from './config-rules.ts'
+import { resolveLoginProfiles, type LoginProfileConfig, type ResolvedLoginProfiles } from './login-profiles.ts'
 export { MAX_DOWNLOAD_BYTES_LIMIT }
 
 /** Schema keys that are not settings (see {@link MISPLACED_KEYS}); the settings card has no control for them. */
@@ -59,6 +60,13 @@ export interface Config {
   authProfiles?: Record<string, AuthProfileConfig>
   /** Optional named profile used when a caller does not select one. */
   defaultAuthProfile?: string
+  /**
+   * OpenCLI login profiles: which Chrome profile (as OpenCLI knows it) each platform search runs in, by id. Not the
+   * storageState `authProfiles`. Empty (default) = the feature is off.
+   */
+  loginProfiles?: Record<string, LoginProfileConfig>
+  /** The login profile used for a platform no profile lists; must name an existing profile (the only profile is the default). */
+  defaultLoginProfile?: string
   /** Domain-scoped, hash-pinned browser enhancement packs. */
   rulePacks?: Record<string, RulePackConfig>
   /** Explicit browser executable path override (rare). */
@@ -158,6 +166,12 @@ export const Config = z.object({
     persistState: z.boolean().default(false),
   })).volatile(),
   defaultAuthProfile: z.string().volatile(),
+  loginProfiles: z.dict(z.object({
+    label: z.string(),
+    opencliProfile: z.string(),
+    platforms: z.array(z.string()).default([]),
+  })).description('OpenCLI login profiles: id -> { label, opencliProfile (OpenCLI alias or contextId; empty = OpenCLI\'s default), platforms }. Empty = off. Not the storageState authProfiles.').volatile(),
+  defaultLoginProfile: z.string().description('Login profile used for a platform no profile lists; must name one of loginProfiles').volatile(),
   rulePacks: z.dict(z.object({
     matches: z.array(z.string()).default([]),
     initScriptPath: z.string(),
@@ -268,6 +282,8 @@ export interface ResolvedConfig {
   storageStatePath?: string
   authProfiles: Record<string, AuthProfileConfig>
   defaultAuthProfile?: string
+  /** Live view of `loginProfiles` / `defaultLoginProfile` (a settings save applies without a restart): `current()` reads them at call time. */
+  login: { current(): ResolvedLoginProfiles }
   rulePacks: Record<string, RulePackConfig>
   executablePath?: string
   opencliEnabled: boolean
@@ -290,6 +306,8 @@ export interface ResolvedConfig {
   authDir: string
   /** The managed policy overlay file (see policy-overlay.ts). */
   policyOverlayFile: string
+  /** `login-status.json`: what searches and checks have seen of each login profile (states and times only). */
+  loginStatusFile: string
   /** Context options applied to every context the plugin creates (viewport, user agent, locale, time zone, proxy). */
   contextDefaults: ContextOptions
   /** Settings that were read but have no effect, shown in `runtime.status`. */
@@ -394,6 +412,10 @@ export function resolveConfig(config: Config): ResolvedConfig {
   const grants = resolveEvaluateGrants(optional('evaluateGrants'))
   const autoReview = resolveAutoReview(optional('autoReview'))
   warnings.push(...grants.warnings, ...autoReview.warnings)
+  const loginReader = (): ResolvedLoginProfiles => resolveLoginProfiles(optional<unknown>('loginProfiles'), optional<unknown>('defaultLoginProfile'))
+  const login = loginReader()
+  let loginKey = JSON.stringify([optional('loginProfiles'), optional('defaultLoginProfile')])
+  let loginLast = login
   const context = resolveContextDefaults({
     viewportMode: optional('viewportMode'),
     viewportWidth: optional('viewportWidth'),
@@ -428,10 +450,17 @@ export function resolveConfig(config: Config): ResolvedConfig {
     // a plain object keep the overlay out of the real DSH_HOME.
     ...(() => {
       const dataDir = optional<string>('browserDataDir') ?? defaultBrowserDataDir()
-      return { dataDir, authDir: path.join(dataDir, 'auth'), policyOverlayFile: path.join(dataDir, 'policy-overlay.json') }
+      return { dataDir, authDir: path.join(dataDir, 'auth'), policyOverlayFile: path.join(dataDir, 'policy-overlay.json'), loginStatusFile: path.join(dataDir, 'login-status.json') }
     })(),
     contextDefaults: context.options,
-    configWarnings: [...warnings, ...context.warnings],
+    configWarnings: [...warnings, ...context.warnings, ...login.warnings],
+    login: {
+      current() {
+        const key = JSON.stringify([optional('loginProfiles'), optional('defaultLoginProfile')])
+        if (key !== loginKey) { loginKey = key; loginLast = loginReader() }
+        return loginLast
+      },
+    },
     verbose: read('verbose', false),
     authProfiles: read('authProfiles', {}),
     rulePacks: read('rulePacks', {}),
