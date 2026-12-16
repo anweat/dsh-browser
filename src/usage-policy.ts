@@ -138,7 +138,7 @@ export class UsageGovernor {
     else this.active--
   }
 
-  private async acquireHost(state: HostState, signal?: AbortSignal): Promise<void> {
+  private async acquireHost(state: HostState, signal?: AbortSignal, behind?: HostState): Promise<void> {
     while (true) {
       const now = Date.now()
       const windowStart = now - this.policy.minDelayMs
@@ -146,6 +146,7 @@ export class UsageGovernor {
       const burstReady = state.starts.length < this.policy.burst
       const readyAt = Math.max(
         state.blockedUntil,
+        behind?.blockedUntil ?? 0,
         burstReady ? now : (state.starts[0] ?? now) + this.policy.minDelayMs,
       )
       if (readyAt <= now) {
@@ -158,16 +159,36 @@ export class UsageGovernor {
     }
   }
 
-  async run<T>(url: string, operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  /**
+   * `skipHost`: the caller paces this host itself, so only the global concurrency slot is taken (no per-host delay, burst or cooldown).
+   * `leadsTo`: an address on another host this one is known to redirect to, whose cooldown is waited for as well.
+   */
+  async run<T>(url: string, operation: () => Promise<T>, signal?: AbortSignal, opts: { skipHost?: boolean; leadsTo?: string } = {}): Promise<T> {
     const { state } = this.host(url)
     await this.acquireGlobal(signal)
     try {
-      await this.acquireHost(state, signal)
+      if (!opts.skipHost) await this.acquireHost(state, signal, opts.leadsTo ? this.host(opts.leadsTo).state : undefined)
       this.totalRuns++
       return await operation()
     } finally {
       this.releaseGlobal()
     }
+  }
+
+  /** How long the next navigation to this host will be held because of an earlier 429 / 502 / 503 / 504 (read-only; 0 when it is not). */
+  cooldownRemainingMs(url: string): number {
+    try { return Math.max(0, this.host(url).state.blockedUntil - Date.now()) } catch { return 0 }
+  }
+
+  /**
+   * Record the answer of a request that was made to `url` and ended at `landed`: the status is that of the host that
+   * gave it. A host on the way only answered with a redirect, which is a normal answer.
+   */
+  noteLanding(url: string, landed: string | undefined, status: number, retryAfterMs?: number): void {
+    let end = url
+    try { if (landed && new URL(landed).hostname) end = landed } catch { /* not an address: the request's own host */ }
+    if (this.host(end).key !== this.host(url).key) this.noteResponse(url, 302)
+    this.noteResponse(end, status, retryAfterMs)
   }
 
   /** Record server pressure. Returns the applied host cooldown in milliseconds. */

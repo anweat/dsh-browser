@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { readStateFile, scopeState, writeBackState, writeBackStateWithRetry, type SaveLedger, type StorageCookie, type StorageState } from '../src/auth-state.ts'
+import { INDEXEDDB_LIMIT_BYTES, readContextState, readStateFile, scopeState, writeBackState, writeBackStateWithRetry, type SaveLedger, type StorageCookie, type StorageState } from '../src/auth-state.ts'
 
 const DOMAINS = ['example.com']
 const NOW = Math.floor(Date.now() / 1000)
@@ -271,4 +271,44 @@ test('a save that is given up while the file is busy does not try again', async 
   await assert.rejects(saving, /given up/)
   assert.equal(tries, 1)
   assert.equal(fs.readFileSync(f.file, 'utf8'), before)
+})
+
+const db = (name: string, value: string) => ({ name, version: 1, stores: [{ name: 't', autoIncrement: false, records: [{ key: 'tok', value }], indexes: [] }] })
+const withDatabases = (databases: unknown[], entries: { name: string; value: string }[] = []): StorageState => ({ cookies: [cookie('a')], origins: databases.length || entries.length ? [{ origin: 'https://example.com', localStorage: entries, indexedDB: databases }] : [], databasesRead: true })
+
+test('IndexedDB goes by database: what the context changed is saved, the rest of the file stays', t => {
+  const f = stateFile(t, withDatabases([db('auth', 'old'), db('cache', 'one'), db('stale', 'one')]))
+  const baseline = withDatabases([db('auth', 'old'), db('cache', 'one'), db('stale', 'one')])
+  // Meanwhile another session has changed `cache`.
+  fs.writeFileSync(f.file, JSON.stringify(withDatabases([db('auth', 'old'), db('cache', 'two'), db('stale', 'one')])))
+  assert.equal(writeBackState(f.file, DOMAINS, baseline, withDatabases([db('auth', 'new'), db('cache', 'one'), db('extra', 'x')])), 'written')
+  assert.deepEqual((readStateFile(f.file)!.origins as StorageState['origins'])[0]!.indexedDB, [db('auth', 'new'), db('cache', 'two'), db('extra', 'x')])
+})
+
+test('databases that were not read are not deleted; ones that were read and are gone are, and the empty origin with them', t => {
+  const baseline = withDatabases([db('auth', 'old')])
+  const f = stateFile(t, baseline)
+  const unread = { ...withDatabases([]), databasesRead: false }
+  assert.equal(writeBackState(f.file, DOMAINS, baseline, unread), 'unchanged')
+  assert.equal(writeBackState(f.file, DOMAINS, baseline, withDatabases([])), 'written')
+  assert.deepEqual(readStateFile(f.file)!.origins, [])
+})
+
+test('a wiped context adds only databases the file does not have', t => {
+  const baseline = withDatabases([db('auth', 'old')])
+  const f = stateFile(t, baseline)
+  assert.equal(writeBackState(f.file, DOMAINS, baseline, { ...withDatabases([db('auth', 'anonymous'), db('new', 'x')]), cookies: [] }), 'kept')
+  assert.deepEqual((readStateFile(f.file)!.origins as StorageState['origins'])[0]!.indexedDB, [db('auth', 'old'), db('new', 'x')])
+})
+
+test('IndexedDB that cannot be read or is too large is left out, and the rest is read all the same', async () => {
+  const plain = { cookies: [cookie('a')], origins: [] }
+  const context = (answer: () => unknown) => ({ asked: [] as unknown[], async storageState(options?: { indexedDB?: boolean }) { this.asked.push(options?.indexedDB === true); return options?.indexedDB ? answer() : plain } })
+  const failing = context(() => { throw new Error('cannot serialize') })
+  assert.deepEqual(await readContextState(failing), { state: plain, databasesRead: false })
+  const large = context(() => ({ ...plain, origins: [{ origin: 'https://example.com', localStorage: [], indexedDB: [db('big', 'x'.repeat(INDEXEDDB_LIMIT_BYTES))] }] }))
+  assert.deepEqual(await readContextState(large), { state: plain, databasesRead: false })
+  assert.deepEqual(large.asked, [true, false])
+  const small = context(() => ({ ...plain, origins: [{ origin: 'https://example.com', localStorage: [], indexedDB: [db('auth', 'x')] }] }))
+  assert.equal((await readContextState(small)).databasesRead, true)
 })

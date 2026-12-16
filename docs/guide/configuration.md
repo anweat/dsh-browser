@@ -23,7 +23,7 @@
         #   enabled: true        # 默认 false
         #   timeoutMs: 30000     # 一次审查最多等多久 1000–120000 毫秒，超时就询问。默认 30000
         #   reuseMs: 600000      # 通过的结论复用多久 0–3600000 毫秒，0 = 每次都审。默认 600000
-        opencliEnabled: true     # OpenCLI（站点 adapter 与 Chrome Browser Bridge）总开关。默认 true；OpenCLI 需要另外安装（npm i -g @jackwener/opencli），没装时只是 opencli.* 不可用
+        opencliEnabled: true     # OpenCLI（站点 adapter 与 Chrome Browser Bridge）总开关。默认 true；OpenCLI 需要另外安装（npm i -g @jackwener/opencli@2），没装时只是 opencli.* 不可用
 
         # ── 浏览器 ──────────────────────────────────────────────────────────
         browserRuntime: playwright # 驱动：playwright（默认）| patchright（仅 Chromium，对反爬检测更友好）
@@ -60,6 +60,21 @@
             storageStatePath: 'D:/secrets/forum.json' # Playwright storageState JSON；明文凭据，不要提交到仓库
             allowedDomains: [example.com]             # 只有这些域名（含所有子域）能用它；至少一个。父域 cookie 要写父域
             persistState: false  # 默认只读（文件须已存在）；true 才会在 context 关闭或被逐出时把变化合并回文件（先留 .bak），文件可先不存在
+        loginProfiles:           # OpenCLI 登录 profile（不是上面的 storageState）：平台搜索按平台选 Chrome profile。留空 = 关闭，行为与以前一样
+          work:                  # 名称：小写字母、数字、- 与 _，1–32 个字符；最多 16 个
+            label: Work Chrome   # 显示名，1–40 个字符
+            opencliProfile: work # OpenCLI 的别名或 contextId（--profile 的值），无空白、不以 - 开头；省略 = OpenCLI 自己的默认 profile
+            platforms: [zhihu, weibo] # 已登录的平台 id（Web Search Pro 的平台 id，小写），最多 50 个
+        defaultLoginProfile: work # 没有 profile 列出的平台用它；必须是上面的某个名称；只有一个 profile 时它自动是默认
+        loginStrategies:         # 平台 → 试哪些 profile：fixed 只用第一个，failover 按顺序试（不会因验证码、风控、限流换号）
+          zhihu: { mode: failover, profiles: [work, home] } # 1–8 个上面已有的名称
+        loginScope: [work]       # 你设的默认范围：搜索只在这些 profile 里选；留空 = 不限定
+        siteRates:               # 同一 profile 搜同一站点，两次开始的最小间隔（毫秒，0–600000）；没写的平台默认 2000–4000，0/0 不限
+          zhihu: { minIntervalMs: 3000, maxIntervalMs: 6000 }
+        warmTabs: { enabled: true, idleSeconds: 300 } # 保留标签页，空闲 30–3600 秒后释放（没配登录 profile 的平台也适用）
+        loginPages:              # 登录页 / 注册页地址（https，每项最多 300 字符）；没写的用内置地址（没有逐个核对）；卡片上的“打开登录页”打开的就是这个地址
+          zhihu: { loginUrl: "https://www.zhihu.com/signin", registerUrl: "https://www.zhihu.com/signup" }
+        loginSuggestions: { muted: [] } # 不再给登录建议的平台 id
         rulePacks:               # 域名限定、哈希固定的页面增强包；结构复杂，只在配置文件里编辑
           forum-enhanced:
             matches: [example.com]

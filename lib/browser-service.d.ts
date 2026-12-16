@@ -30,6 +30,9 @@ import { type UserscriptValidation } from './scripts.ts';
 import { type AutomationMode } from './freedom.ts';
 import { type OpencliCatalogFilter, type OpencliCatalogItem } from './opencli-catalog.ts';
 import { UsageGovernor } from './usage-policy.ts';
+import { type PlatformSpec, type SearchItem, type SearchPageResult } from './search-signals.ts';
+import { type LoginCheckResult, type LoginHelp, type LoginOpenResult, type LoginPlan, type LoginProbeResult, type LoginProfilesView, type LoginSeams, type SiteTurn } from './login-service.ts';
+import type { LoginAction, LoginOutcome } from './login-status.ts';
 import { type AuditEntry, type ChangeMeta, type Direction, type PolicyChange, type PolicyDiff } from './policy-overlay.ts';
 import { Lease } from './lease.ts';
 import { type BrowserTarget } from './locator.ts';
@@ -47,6 +50,10 @@ export interface RenderResult {
     text: string;
     html: string;
     usedRule?: string;
+    /** The HTTP status that ended the navigation: after redirects that of the host they led to, which need not be the one that was asked; a page that moved on by script afterwards (`finalUrl`) does not change it. An error page is returned, not thrown. Only present for a call honored as `pacedBy: 'caller'`, so the usual result shape is unchanged. */
+    status?: number;
+    /** See {@link landedUrl}. */
+    finalUrl?: string;
 }
 export interface SnapshotResult {
     title: string;
@@ -54,19 +61,10 @@ export interface SnapshotResult {
     screenshotPath?: string;
     htmlPath: string;
     usedRule?: string;
+    /** See {@link landedUrl}. */
+    finalUrl?: string;
 }
-/** Structural platform-search spec (matches web-search-pro's PlatformSearchSpec). */
-export interface PlatformSpec {
-    item: string;
-    title: string;
-    link: string;
-    text?: string;
-}
-export interface SearchItem {
-    url: string;
-    title: string;
-    snippet?: string;
-}
+export type { PlatformSpec, SearchItem, SearchPageState, SearchPageResult } from './search-signals.ts';
 export interface InteractiveState {
     url: string;
     title: string;
@@ -190,6 +188,10 @@ export interface BrowserStatus {
     headless: boolean;
     opencliEnabled: boolean;
     opencliInstalled: boolean;
+    /** Version read from the installed OpenCLI's package.json. */
+    opencliVersion?: string;
+    /** Set when the installed OpenCLI is a version this plugin does not support (3.x): every opencli.* action refuses it with this text. */
+    opencliUnsupported?: string;
     opencliEntryPath?: string;
     /** Where OpenCLI was found (`plugin`, `path`, `global-npm`, ...). Absent when it is not installed. */
     opencliSource?: OpencliSource;
@@ -235,17 +237,14 @@ export interface BrowserStatus {
     usageGovernor: ReturnType<UsageGovernor['snapshot']>;
     /**
      * `writeBack` is the last save of a `persistState` profile in this process: `kept` means the closing context had lost
-     * every cookie, so the file was left alone. It never holds cookie names, values or paths.
+     * every cookie, so the file was left alone; `skipped` that a one-off operation got an answer that refused the login, so
+     * nothing was saved. It never holds cookie names, values or paths.
      */
     authProfiles: {
         id: string;
         allowedDomains: string[];
         persistState: boolean;
-        writeBack?: {
-            outcome: WriteBackOutcome | 'failed';
-            at: string;
-            reason?: string;
-        };
+        writeBack?: WriteBackReport;
     }[];
     rulePacks: string[];
     builtinScripts: string[];
@@ -253,6 +252,12 @@ export interface BrowserStatus {
     mutatingRecipesRequireApproval: boolean;
     activeUrl?: string;
     activeAuthProfile?: string;
+}
+/** The last save of a login state. `reason` says why it failed or was skipped, or why only new values were saved. */
+export interface WriteBackReport {
+    outcome: WriteBackOutcome | 'skipped' | 'failed';
+    at: string;
+    reason?: string;
 }
 /**
  * The interactive page state owned by ONE session.
@@ -326,6 +331,28 @@ export interface CallOptions {
     /** When the caller stops waiting (epoch ms): waiting for an element or a script ends before that. */
     deadlineAt?: number;
 }
+interface SearchOptions {
+    signal?: AbortSignal;
+    count?: number;
+    waitMs?: number;
+    cookies?: {
+        name: string;
+        value: string;
+        domain: string;
+        path: string;
+    }[];
+    authProfile?: string;
+    rulePack?: string; /** `'caller'`: the caller paces this host; honored only with an `authProfile` that covers the host. */
+    pacedBy?: 'caller';
+}
+export interface SearchPageOptions extends SearchOptions {
+    /** How long to wait for a verdict once navigation is over (default 12 s); also the navigation limit. */
+    timeoutMs?: number;
+    /** Navigation limit when it should be longer than `timeoutMs` (searchResults keeps its 30 s). */
+    navigationTimeoutMs?: number;
+    /** Answer `rate_limited` at once, instead of waiting, when the usage governor holds this host longer than `timeoutMs` because of an earlier error. searchResults turns this off. */
+    failFastOnCooldown?: boolean;
+}
 /**
  * Session key for a tool execution.
  *
@@ -357,6 +384,11 @@ export interface SessionIdentity {
         readonly id?: unknown;
     };
 }
+/**
+ * The key of the one method only the settings card's RPC may call (the login page opener). A symbol that is not
+ * exported from the package entry, so the `browser` service other plugins hold has no method by that name.
+ */
+export declare const CARD_OPEN_LOGIN: unique symbol;
 export declare class BrowserService {
     private readonly config;
     private readonly probe;
@@ -372,12 +404,19 @@ export declare class BrowserService {
     /** The managed policy overlay merged over the configured authProfiles and usagePolicy (see policy-overlay.ts). */
     private readonly policyStore;
     private opencliCatalogCache?;
+    private opencliCatalogLoading?;
+    /** Commands whose rows came without arguments (OpenCLI 2.x): their `--help -f json` fills them in on demand. */
+    private opencliNeedsHelp;
+    /** Per command: what `--help -f json` said (a failure is not remembered). */
+    private readonly opencliHelpCache;
     /** How every context of this service was created and ended. */
     private readonly held;
     /** The contexts that are not being ended yet, one-off ones included: `close()` has to save and close them. */
     private readonly contexts;
     /** Login states being saved. A save whose lease has ended writes nothing and reports nothing any more. */
     private readonly saves;
+    /** Turns of one-off operations on a state file, from reading it until their own save is done. */
+    private stateTurns;
     /** Order in which contexts were ended, and per state file which of its entries the saves under way have changed. */
     private saveClock;
     private readonly ledgers;
@@ -388,12 +427,15 @@ export declare class BrowserService {
     private shutdown?;
     private readonly shutdownWaitMs;
     private readonly writeBackWaitMs;
+    private readonly stateTurnWaitMs;
     /** Last save per auth profile id, for `runtime.status`. */
     private readonly lastWriteBack;
     /** Per-session exploration journals (see src/journal.ts). Released with the session, never written to disk. */
     private readonly journals;
     /** How many sessions may hold a context+page at once before LRU eviction. */
     private readonly sessionLimit;
+    /** OpenCLI login profiles: which Chrome profile a platform runs in, and what was seen of its logins. */
+    private readonly login;
     /**
      * `probe` replaces what the service reads from the machine (system browsers, file existence); tests use it, the
      * plugin never passes it.
@@ -401,9 +443,12 @@ export declare class BrowserService {
     constructor(config: ResolvedConfig, probe?: {
         systemBrowsers?: () => SystemBrowser[];
         exists?: (file: string) => boolean;
+        login?: LoginSeams;
     });
     available(): boolean;
     /** Pick up an overlay file that changed on disk (another process, the panel). Cheap: one stat. */
+    /** A login profile (AuthProfile) by its own id, with the policy changes another process has made since. */
+    private liveAuthProfile;
     private refreshPolicy;
     private applyEffectivePolicy;
     /** What a policy change would do, without doing it; `ok: false` carries why it is invalid. */
@@ -431,6 +476,8 @@ export declare class BrowserService {
     }>;
     /** Whether a context that holds this login state may no longer have it: removed, moved to another file, or cut to fewer domains. */
     private profileLost;
+    /** The warnings found at startup, plus those of a login-profile edit saved since (the live settings are read again). */
+    private configWarnings;
     /** The effective policy, where each value comes from, and the newest audit entries. */
     policyReport(opts?: {
         auditLimit?: number;
@@ -501,6 +548,12 @@ export declare class BrowserService {
     private launchFailure;
     /** Run `playwright install chromium` from the bundled playwright CLI. */
     installChromium(): Promise<CliResult>;
+    /**
+     * `pacedBy: 'caller'` is honored only with an `authProfile` whose `allowedDomains` cover the URL's host (the user's own
+     * login scope); anything else is ignored. A caller-paced call keeps the global concurrency slot and the success
+     * bookkeeping, but skips the per-host delay, burst and cooldown, and never retries 429 / 5xx: the caller backs off itself.
+     */
+    private callerPaced;
     /** `claim` is checked when the site's turn has come, and for every retry: the wait can be long. */
     private navigate;
     /**
@@ -517,11 +570,26 @@ export declare class BrowserService {
      * A context with the login state and rule pack the options resolve to. Without a `url` (a page opened blank) there is
      * no host to check the profile against: its state is loaded all the same, still cut to its domains, and the first
      * navigation through the service checks the host. It is created for `lease`, which is checked after every wait, as is
-     * whether the profile is still what it was; a context that exists by then is closed.
+     * whether the profile is still what it was; a context that exists by then is closed. `signal` cancels the call.
+     *
+     * One-off operations (not `interactive`) on a `persistState` file take turns: the turn starts before the file is read
+     * and ends when {@link endContext} has saved the state, so two of them never use the same one-time token. It is taken
+     * before any slot of the usage governor, which navigation asks for later.
      */
     private transientContext;
     /** The page of a one-off context. */
     private firstPage;
+    /**
+     * Note every answer the site gives a one-off operation, the moment it arrives: also those of navigations that the page,
+     * a script or a recipe step starts, and whatever becomes of the operation afterwards. What counts is the main document
+     * of the operation's own page, and of a popup when the login covers its host (a popup elsewhere says nothing about it).
+     */
+    private watchAnswers;
+    /**
+     * The last look of a one-off operation that ran to its end: where the page is, and whether it is a login or captcha wall
+     * (only read when there is a login to lose). An operation that does not get here was broken off.
+     */
+    private finishAnswer;
     /**
      * End a context, once: save the login state if it holds one (see {@link save}), then close it. A failed save rejects, so
      * it is never reported as success; the context is closed all the same.
@@ -530,6 +598,9 @@ export declare class BrowserService {
     /**
      * Merge what a `persistState` context changed into the state file (see auth-state.ts). A failure leaves the file as it
      * was. Settles when the state is saved, which is all that other openings and `close()` have to wait for.
+     *
+     * For a one-off operation the site's answer decides (see {@link AnswerRecord}): refused, nothing is written; a temporary
+     * failure, only new values are; a login or captcha page that took cookies away counts as refused.
      *
      * Each save has its own lease: once `close()` has given it up and said so, it must not write, retry or report.
      */
@@ -543,7 +614,8 @@ export declare class BrowserService {
         maxChars?: number;
         waitMs?: number;
         authProfile?: string;
-        rulePack?: string;
+        rulePack?: string; /** `'caller'`: the caller paces this host (see {@link BrowserService.callerPaced}); honored only with an `authProfile` that covers the host. */
+        pacedBy?: 'caller';
     }): Promise<RenderResult>;
     snapshot(url: string, rules: readonly RenderRule[], opts: {
         signal?: AbortSignal;
@@ -551,27 +623,119 @@ export declare class BrowserService {
         maxChars?: number;
         authProfile?: string;
         rulePack?: string;
-        screenshot?: boolean;
+        screenshot?: boolean; /** As for {@link render}. */
+        pacedBy?: 'caller';
     }): Promise<SnapshotResult>;
-    searchResults(url: string, spec: PlatformSpec, opts?: {
-        signal?: AbortSignal;
-        count?: number;
-        waitMs?: number;
-        cookies?: {
-            name: string;
-            value: string;
-            domain: string;
-            path: string;
-        }[];
-        authProfile?: string;
-        rulePack?: string;
-    }): Promise<SearchItem[]>;
+    /**
+     * A platform search page with a state instead of a guess (the contract with web-search-pro). Waiting is a race between
+     * signals, not a fixed sleep: the first decisive reading ends it. Cancellation, a service that was closed and
+     * configuration errors (unknown profile, domain not allowed) throw; everything a site or the network does comes back
+     * as `state`.
+     */
+    searchPage(url: string, spec: PlatformSpec, opts?: SearchPageOptions): Promise<SearchPageResult>;
+    /** The items of {@link searchPage}: an empty list for any page that has none, and a throw when the page could not be loaded. */
+    searchResults(url: string, spec: PlatformSpec, opts?: SearchOptions): Promise<SearchItem[]>;
     opencliAvailable(): boolean;
     opencli(args: string[], opts?: {
         timeoutMs?: number;
         signal?: AbortSignal;
     }): Promise<CliResult>;
+    /** `list` and `--help`: local metadata, no site traffic, so they do not queue behind (or use up) the site pacing. */
+    private opencliLocal;
+    private runOpencliChecked;
+    /** The configured login profiles with their connection and last-seen states. Answers with the service or OpenCLI off (connected is then `unknown`). */
+    loginProfiles(): Promise<LoginProfilesView>;
+    /** The login profile a platform search should run in, or undefined when none is configured. Synchronous, no I/O. */
+    loginProfileFor(input: {
+        platform: string;
+    }): {
+        id: string;
+        label: string;
+        opencliProfile?: string;
+    } | undefined;
+    /**
+     * How to run a platform search: candidates in try order (each marked when it should be skipped and why), the scope
+     * that applies and where it came from, and whether warm tabs are on. Async, with a budget: when the connection state is
+     * not cached (or older than 5 s) it awaits one shared daemon read for at most 800 ms, then falls back to the cache
+     * (at most two minutes old), else unknown (nothing skipped).
+     * Unknown profile ids in `scope`, and ids outside the user's `loginScope`, are ignored (see `scope.ignored`). When no
+     * profile of the scope in effect exists, the one candidate is marked `missing` and `skip`: nothing may be searched with.
+     */
+    loginPlan(input: {
+        platform: string;
+        scope?: string[];
+    }): Promise<LoginPlan>;
+    /**
+     * Wait for this login profile's turn on this platform: one search at a time, in arrival order, and no sooner than the
+     * platform's `siteRates` spacing (default 2-4 s) after the previous start. Call `release()` when done (idempotent;
+     * a turn not released within 5 minutes is released by force). Rejects with code `SITE_BUSY` after 60 s of waiting, or
+     * with an AbortError when `signal` aborts.
+     */
+    siteTurn(input: {
+        platform: string;
+        profile: string;
+        signal?: AbortSignal;
+    }): Promise<SiteTurn>;
+    /**
+     * Record what a search found for a login profile. Synchronous, never throws, ignores unknown profiles and bad input.
+     * A platform used with a login file (AuthProfile) reports as `profile: 'auth:<AuthProfile id>'`, `platform: '<platform id>'`
+     * (`[a-z0-9_-]{1,32}`), action `search` or `read`; it is recorded when that AuthProfile exists. OpenCLI profiles only have `search`.
+     */
+    reportLoginOutcome(input: {
+        profile: string;
+        platform: string;
+        action: LoginAction;
+        outcome: LoginOutcome;
+        code?: string;
+    }): void;
+    /** The settings card's "check": runs `whoami` for one platform of one login profile, only when the user asks. */
+    loginCheck(input: {
+        profile: string;
+        platform: string;
+    }): Promise<LoginCheckResult>;
+    /**
+     * The quick check before a search: `opencli auth status --site <site>` for one login profile, 10 seconds at most,
+     * through the governed OpenCLI path. It reads the site's key cookies and does not open the site. Results:
+     * `not_logged_in` (recorded: state `needs_login`), `cookie_present` (recorded as `unverified`, a `ready` row is kept),
+     * `unsupported` (the site has no quick check; it is not asked again this run), `not_connected`, `error`; `unknown`
+     * is reserved. Never throws; an unknown profile id is `error` and runs nothing. No account name or identity is
+     * returned or stored. Meant for Web Search Pro; the agent has no action for it.
+     */
+    loginProbe(input: {
+        profile: string;
+        platform: string;
+        signal?: AbortSignal;
+    }): Promise<LoginProbeResult>;
+    /**
+     * Where to log in or register for a platform, whether the settings card can open the login page, which profile to
+     * use, and whether the user muted suggestions for it. Synchronous. The built-in addresses are common ones, not
+     * checked one by one; the `loginPages` setting overrides them.
+     */
+    loginHelp(input: {
+        profile?: string;
+        platform: string;
+        loginUrl?: string;
+        domains?: string[];
+    }): LoginHelp;
+    /**
+     * What a login file (AuthProfile) allows, without secrets: its id, `allowedDomains`, and whether it has a state file path.
+     * Never returns cookies, file contents or the path. Synchronous; undefined for an unknown id.
+     */
+    authProfileView(id: string): {
+        id: string;
+        allowedDomains: string[];
+        hasStorageState: boolean;
+    } | undefined;
+    /** The card's "open login page" button, under {@link CARD_OPEN_LOGIN}: no agent action and no named method. That keeps it out of the model's reach; it does not stop another plugin of this process that goes looking for it. */
+    [CARD_OPEN_LOGIN](input: {
+        profile: string;
+        platform: string;
+    }): Promise<LoginOpenResult>;
     opencliDoctor(signal?: AbortSignal): Promise<CliResult>;
+    /** Every adapter OpenCLI lists, once: 1.8 as one array, 2.x page by page (25 is the default page, 100 the most). A failing or malformed page is an error, never a short catalog. */
+    private loadOpencliCatalog;
+    /** Arguments, domain and example of one command from `<site> <name> --help -f json` (same fields in 1.8 and 2.x). A failure leaves the item as it is. */
+    private fillOpencliHelp;
     opencliCatalog(filter?: OpencliCatalogFilter, signal?: AbortSignal): Promise<OpencliCatalogItem[]>;
     crawl(startUrls: readonly string[], opts?: {
         maxPages?: number;

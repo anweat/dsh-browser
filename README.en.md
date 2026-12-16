@@ -71,7 +71,7 @@ A local source checkout may carry a different version number than the published 
    - Chrome or Edge present: used automatically, nothing is downloaded. Once Playwright's Chromium has been downloaded, it takes precedence. With `executablePath` set, or `channel` set to `chrome` / `msedge`, exactly that browser is used and a missing one is an error.
    - Neither present: install Chrome or Edge; or have the model call `runtime.install` (about 190 MB, asks for approval); or set `executablePath`. All options are in [runtime and dependencies](https://github.com/anweat/dsh-browser/blob/master/docs/guide/runtime-and-dependencies.md) (Chinese).
 3. **Optional dependencies.**
-   - **OpenCLI** is used only by the `opencli.*` actions and by Web Search Pro's `browser-opencli` backend. Run `npm i -g @jackwener/opencli`, restart, then call `opencli.status`. Without it everything else works, and `dsh plugin add` does not fail. The lookup order and troubleshooting are in [login state and OpenCLI](https://github.com/anweat/dsh-browser/blob/master/docs/guide/login-and-opencli.md) (Chinese).
+   - **OpenCLI** is used only by the `opencli.*` actions and by Web Search Pro's `browser-opencli` backend. Run `npm i -g @jackwener/opencli@2`, restart, then call `opencli.status`. Without it everything else works, and `dsh plugin add` does not fail. The lookup order and troubleshooting are in [login state and OpenCLI](https://github.com/anweat/dsh-browser/blob/master/docs/guide/login-and-opencli.md) (Chinese).
    - **dsh-web-search-pro** reads this plugin's `browser` service at run time for page snapshots, `playwright` fetches and search-page platforms. The two install independently, but those browser-based features need this plugin present.
 
 ## Quick examples
@@ -142,6 +142,9 @@ Change them in the settings card, or in the profile configuration (a fully comme
 | `browserRuntime` | `playwright` | `patchright`: Chromium only, friendlier to automation detection |
 | `opencliEnabled` | `true` | master switch for OpenCLI; without OpenCLI installed it only makes `opencli.*` unavailable |
 | `authProfiles` / `defaultAuthProfile` | empty | domain-scoped login states (`allowedDomains`, `storageStatePath`, `persistState`); the state file is a plain-text credential and `defaultAuthProfile` applies to every session, see [login state](https://github.com/anweat/dsh-browser/blob/master/docs/guide/login-and-opencli.md) |
+| `loginStrategies` / `loginScope` / `siteRates` / `warmTabs` | empty | On top of login profiles: per-platform strategy (fixed / failover, never switching on a captcha or risk control), your scope, spacing between searches on one site (default 2-4 s), warm tabs with idle release (on, 300 s), see [login state and OpenCLI](https://github.com/anweat/dsh-browser/blob/master/docs/guide/login-and-opencli.md#opencli-登录-profile) (Chinese) |
+| `loginPages` / `loginSuggestions` | empty | Login / register addresses (https, override the built-in ones; the card's "Open login page" button opens this address and OpenCLI does not control the page); platforms for which no login suggestion is given. |
+| `loginProfiles` / `defaultLoginProfile` | empty | OpenCLI login profiles: a platform search picks the Chrome profile by platform (`label`, `opencliProfile`, `platforms`); empty = no profile is picked, see [login state and OpenCLI](https://github.com/anweat/dsh-browser/blob/master/docs/guide/login-and-opencli.md#opencli-登录-profile) (Chinese) |
 | `allowPrivateHosts` | `false` | lets the agent put localhost and private-network addresses into login domains |
 | `downloadDir` / `downloadMaxBytes` | `$DSH_HOME/data/browser/downloads` / 100 MiB | download directory and per-file cap |
 

@@ -47,12 +47,13 @@ describe('the settings card in a real browser', { skip: detection.ok ? false : (
   const RUNTIME_OK = { browser: { ready: true, source: 'playwright-chromium' }, systemBrowsers: [], chromiumInstalled: true, opencli: { enabled: true, installed: true, source: 'path' } }
 
   /** A card over these stored values (all of them in the user layer unless `user` says otherwise). */
-  async function openCard(init: { value?: Record<string, unknown>; user?: Record<string, unknown>; base?: Record<string, unknown>; locale?: 'en' | 'zh'; accept?: boolean; writable?: boolean; runtime?: unknown } = {}, width = 1100) {
+  async function openCard(init: { value?: Record<string, unknown>; user?: Record<string, unknown>; base?: Record<string, unknown>; locale?: 'en' | 'zh'; accept?: boolean; writable?: boolean; runtime?: unknown; login?: { view: unknown; check?: unknown } } = {}, width = 1100) {
     const page = await uiBrowser.newPage({ viewport: { width, height: 1000 } })
     const errors: string[] = []
+    const checked: string[] = []
     page.on('pageerror', (error: Error) => errors.push(error.message))
-    await page.exposeFunction('__rpc', async (endpoint: string) => {
-      const reply = endpoint === 'policy' ? POLICY : endpoint === 'prompts' ? PROMPTS_REPORT : endpoint === 'snapshot' ? { policy: {}, candidates: [], assets: [] } : endpoint === 'promptsDefaults' ? { json: promptsDumpText() } : endpoint === 'promptsDefaultsYaml' ? { yaml: promptsDumpYaml('en') } : endpoint === 'runtime' ? (init.runtime ?? RUNTIME_OK) : {}
+    await page.exposeFunction('__rpc', async (endpoint: string, payload: string) => {
+      const reply = endpoint === 'loginProfiles' && init.login ? init.login.view : endpoint === 'loginCheck' && init.login ? (checked.push(payload), init.login.check) : endpoint === 'policy' ? POLICY : endpoint === 'prompts' ? PROMPTS_REPORT : endpoint === 'snapshot' ? { policy: {}, candidates: [], assets: [] } : endpoint === 'promptsDefaults' ? { json: promptsDumpText() } : endpoint === 'promptsDefaultsYaml' ? { yaml: promptsDumpYaml('en') } : endpoint === 'runtime' ? (init.runtime ?? RUNTIME_OK) : {}
       return JSON.stringify({ ok: true, value: reply })
     })
     await page.setContent('<!doctype html><title>settings ui</title><div id="root"></div>')
@@ -63,7 +64,7 @@ describe('the settings card in a real browser', { skip: detection.ok ? false : (
     const writes = (): Promise<{ ops: { op: string; path: string[]; value?: unknown }[] }[]> => page.evaluate(() => JSON.parse(JSON.stringify((window as any).__scope.writes)))
     const unsaved = () => page.locator('[data-dsb-unsaved]').innerText()
     const save = async () => { await page.getByRole('button', { name: init.locale === 'zh' ? '保存' : 'Save', exact: true }).click(); await page.waitForFunction(() => (window as any).__scope.writes.length > 0) }
-    return { page, errors, open, writes, unsaved, save }
+    return { page, errors, open, writes, unsaved, save, checked }
   }
 
   it('login profiles: edit one in its dialog, cancel loses nothing, done stages it, and the page Save writes the whole map', async (t) => {
@@ -98,6 +99,44 @@ describe('the settings card in a real browser', { skip: detection.ok ? false : (
     const [write] = await writes()
     assert.deepEqual(write!.ops, [{ op: 'set', path: ['authProfiles'], value: { fx: { storageStatePath: '/data/browser/auth/fx.json', allowedDomains: ['alt.localhost', 'b.localhost'], persistState: true } } }])
     await page.waitForFunction(() => document.querySelector('[data-dsb-unsaved]')!.textContent === 'No unsaved changes')
+    assert.deepEqual(errors, [])
+    await page.close()
+  })
+
+  it('OpenCLI login profiles: states are shown, a check runs only on its button, and a new profile and strategy are saved as whole maps', async (t) => {
+    if ('skip' in bundled) return t.skip(bundled.skip)
+    const work = { label: 'Work', opencliProfile: 'work', platforms: ['zhihu'] }
+    const at = new Date().toISOString()
+    const view = {
+      defaultProfile: 'work',
+      profiles: [{ id: 'work', label: 'Work', opencliProfile: 'work', platforms: ['zhihu'], strategyPlatforms: [], default: true, connected: 'yes', status: [{ platform: 'zhihu', action: 'search', state: 'needs_login', evidence: 'probed', at }], help: { zhihu: { loginUrl: 'https://login.example.test/', canOpenLogin: true, muted: false } } }],
+      authLogins: [{ id: 'fx', platforms: ['wiki'], status: [{ platform: 'wiki', action: 'read', state: 'ready', evidence: 'observed', at }] }],
+    }
+    const { page, errors, open, writes, save, checked } = await openCard({ value: { loginProfiles: { work }, opencliEnabled: true }, login: { view, check: { ok: true, state: 'ready', result: 'ready', message: 'Logged in on zhihu in "Work".' } } })
+    await open('login')
+    const row = page.locator('[data-dsb-login-platform="work.zhihu"]')
+    assert.match(await row.innerText(), /needs login[\s\S]*quick check/)
+    assert.match(await page.locator('[data-dsb-login-status-auth="fx"]').innerText(), /wiki[\s\S]*ready/)
+    assert.deepEqual(checked, [], 'showing the states checks nothing')
+    await row.getByRole('button', { name: 'Check' }).click()
+    await row.locator('[data-dsb-login-answer]').waitFor()
+    assert.deepEqual(checked.map(text => JSON.parse(text)), [{ profile: 'work', platform: 'zhihu' }])
+
+    await page.locator('[data-dsb-action="login-add"]').click()
+    const dialog = page.getByRole('dialog', { name: 'New OpenCLI login profile' })
+    await dialog.getByLabel('Name', { exact: true }).fill('home')
+    await dialog.getByLabel('Label', { exact: true }).fill('Home')
+    await dialog.getByLabel('Logged-in platforms').fill('zhihu')
+    await dialog.getByLabel('Logged-in platforms').press('Enter')
+    await dialog.getByRole('button', { name: 'Done' }).click()
+    await page.getByRole('button', { name: 'Add strategy' }).click()
+    const strategy = page.getByRole('dialog', { name: 'New strategy' })
+    await strategy.getByLabel('Platform', { exact: true }).fill('zhihu')
+    for (const id of ['work', 'home']) { await strategy.getByLabel('Profiles (in order)').fill(id); await strategy.getByLabel('Profiles (in order)').press('Enter') }
+    await strategy.getByRole('button', { name: 'Done' }).click()
+    await save()
+    const ops = Object.fromEntries((await writes())[0]!.ops.map(op => [op.path[0], op.value]))
+    assert.deepEqual(ops, { loginProfiles: { work, home: { label: 'Home', platforms: ['zhihu'] } }, loginStrategies: { zhihu: { mode: 'failover', profiles: ['work', 'home'] } } })
     assert.deepEqual(errors, [])
     await page.close()
   })
@@ -346,7 +385,7 @@ describe('the settings card in a real browser', { skip: detection.ok ? false : (
     assert.match(await none.page.locator('[data-dsb-runtime-warning]').innerText(), /install Google Chrome or Microsoft Edge[\s\S]*runtime\.install/)
     assert.deepEqual(none.errors, [])
 
-    const quiet = await openCard({ value: { opencliEnabled: true }, runtime: { ...RUNTIME_OK, browser: { ready: true, source: 'system-browser', note: 'Playwright Chromium is not installed, so Google Chrome is used (nothing to download).' }, chromiumInstalled: false, opencli: { enabled: true, installed: false, hint: 'OpenCLI is not installed (optional). Install it with `npm i -g @jackwener/opencli`.' } } })
+    const quiet = await openCard({ value: { opencliEnabled: true }, runtime: { ...RUNTIME_OK, browser: { ready: true, source: 'system-browser', note: 'Playwright Chromium is not installed, so Google Chrome is used (nothing to download).' }, chromiumInstalled: false, opencli: { enabled: true, installed: false, hint: 'OpenCLI is not installed (optional). Install it with `npm i -g @jackwener/opencli@2`.' } } })
     await quiet.page.locator('[data-dsb-summary]').getByText('OpenCLI not installed').waitFor()
     assert.equal(await quiet.page.locator('[data-dsb-warnings-count]').getAttribute('data-dsb-warnings-count'), '0')
     await quiet.page.locator('[data-dsb-summary]').getByText('Browser: system Chrome / Edge').waitFor()

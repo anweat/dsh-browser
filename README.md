@@ -69,7 +69,7 @@ pnpm pack && dsh plugin --profile web add ./anweat-dsh-browser-0.3.2.tgz
    - 有 Chrome / Edge：自动使用，不下载任何东西。Playwright 的 Chromium 一旦下载过就改用它；填了 `executablePath`，或把 `channel` 设为 `chrome` / `msedge`，则固定用你指定的那个，找不到就报错。
    - 都没有：装 Chrome 或 Edge；或让模型调用 `runtime.install`（下载约 190 MB，会询问审批）；或在设置里填 `executablePath`。完整选项见 [内核与依赖](https://github.com/anweat/dsh-browser/blob/master/docs/guide/runtime-and-dependencies.md)。
 3. **可选依赖**：
-   - **OpenCLI**：只有 `opencli.*` 动作和 Web Search Pro 的 `browser-opencli` 后端用到。`npm i -g @jackwener/opencli`，重启后调用 `opencli.status`。不装不影响其他功能，也不会让 `dsh plugin add` 失败。查找顺序与排障见 [登录态复用与 OpenCLI](https://github.com/anweat/dsh-browser/blob/master/docs/guide/login-and-opencli.md)。
+   - **OpenCLI**：只有 `opencli.*` 动作和 Web Search Pro 的 `browser-opencli` 后端用到。`npm i -g @jackwener/opencli@2`，重启后调用 `opencli.status`。不装不影响其他功能，也不会让 `dsh plugin add` 失败。查找顺序与排障见 [登录态复用与 OpenCLI](https://github.com/anweat/dsh-browser/blob/master/docs/guide/login-and-opencli.md)。
    - **dsh-web-search-pro**：它在运行时读取本插件提供的 `browser` 服务来做页面快照、`playwright` 抓取和搜索页类平台，两者可独立安装；这些浏览器类能力需要本插件在场。
 
 ## 快速示例
@@ -140,6 +140,9 @@ read_image({"file_path":"<上一步返回的 path>"})
 | `browserRuntime` | `playwright` | `patchright`：仅 Chromium，对自动化检测更友好 |
 | `opencliEnabled` | `true` | OpenCLI 总开关；没装 OpenCLI 时只是 `opencli.*` 不可用 |
 | `authProfiles` / `defaultAuthProfile` | 空 | 按域名限定的登录态（`allowedDomains`、`storageStatePath`、`persistState`）；状态文件是明文凭据，`defaultAuthProfile` 对所有会话生效，见[登录态复用](https://github.com/anweat/dsh-browser/blob/master/docs/guide/login-and-opencli.md) |
+| `loginStrategies` / `loginScope` / `siteRates` / `warmTabs` | 空 | 在登录 profile 之上：平台策略（固定 / 按序切换，不因验证码或风控换号）、你设的范围、同站点搜索间隔（默认 2–4 秒）、保留标签页及空闲释放（默认开、300 秒），见 [登录态复用与 OpenCLI](https://github.com/anweat/dsh-browser/blob/master/docs/guide/login-and-opencli.md#opencli-登录-profile) |
+| `loginPages` / `loginSuggestions` | 空 | 登录页 / 注册页地址（https，覆盖内置地址；卡片的“打开登录页”按钮打开这个地址，不用 OpenCLI 控制页面）；不再给登录建议的平台。 |
+| `loginProfiles` / `defaultLoginProfile` | 空 | OpenCLI 登录 profile：平台搜索按平台选 Chrome profile（`label`、`opencliProfile`、`platforms`）；留空即不选 profile，见 [登录态复用与 OpenCLI](https://github.com/anweat/dsh-browser/blob/master/docs/guide/login-and-opencli.md#opencli-登录-profile) |
 | `allowPrivateHosts` | `false` | 允许 agent 把 localhost / 内网地址写进登录域名 |
 | `downloadDir` / `downloadMaxBytes` | `$DSH_HOME/data/browser/downloads` / 100 MiB | 下载目录与单个文件上限 |
 

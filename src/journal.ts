@@ -196,7 +196,7 @@ export function effectsOf(mutating: boolean, outcome: JournalEntry['outcome']): 
   if (!mutating) return 'none'
   if (outcome.ok) return 'observed'
   if (outcome.executionStatus === 'outcome_unknown') return 'unknown'
-  const never: readonly string[] = ['LOCATOR_NOT_FOUND', 'LOCATOR_AMBIGUOUS', 'NOT_ACTIONABLE', 'TARGET_STALE', 'INVALID_ARGS', 'TARGET_CLOSED', 'POLICY_DENIED', 'INVALID_RECIPE']
+  const never: readonly string[] = ['LOCATOR_NOT_FOUND', 'LOCATOR_AMBIGUOUS', 'NOT_ACTIONABLE', 'TARGET_STALE', 'INVALID_ARGS', 'TARGET_CLOSED', 'POLICY_DENIED', 'INVALID_RECIPE', 'RATE_LIMITED']
   return outcome.errorCode && never.includes(outcome.errorCode) ? 'none' : 'unknown'
 }
 

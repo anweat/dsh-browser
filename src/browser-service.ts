@@ -22,18 +22,22 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
-import { browserRuntimeCliPath, loadBrowserRuntime, opencliLocation, opencliMissingMessage, runOpencli, runNode, type CliResult, type OpencliSource } from './deps.ts'
+import { browserRuntimeCliPath, loadBrowserRuntime, opencliMajor, opencliMissingMessage, opencliSupport, runOpencli, runNode, type CliResult, type OpencliSource } from './deps.ts'
 import { browserInstallAdvice, detectSystemBrowsers, planBrowser, type BrowserPlan, type SystemBrowser } from './system-browser.ts'
 import type { ResolvedConfig } from './config.ts'
-import { AuthProfileStore, hostAllowed, type ResolvedAuthProfile } from './auth-profiles.ts'
-import { StateFileError, readStateFile, scopeState, writeBackStateWithRetry, type SaveLedger, type StorageState, type WriteBackOutcome } from './auth-state.ts'
+import { type AuthProfileConfig, AuthProfileStore, hostAllowed, type ResolvedAuthProfile } from './auth-profiles.ts'
+import { StateFileError, readContextState, readStateFile, scopeState, writeBackStateWithRetry, type SaveLedger, type StorageState, type WriteBackOutcome } from './auth-state.ts'
+import { AnswerRecord, StateQueue, answerOfSearch, lostCookies, stateFileKey, withoutLosses, type AnswerNote } from './state-use.ts'
 import { applyRuleSteps, resolveRulePack, rulePackMatches, type ResolvedRulePack } from './rule-packs.ts'
 import { runRecipe, type AnyRecipeStep, type BrowserRecipeStep, type RecipeRunResult, type RecipeStepResult, type RunRecipeOptions } from './automation.ts'
 import type { OutputSpec, Postcondition } from './automation-v2.ts'
 import { BUILTIN_SCRIPTS, builtinScript, executeUserscript, validateUserscript, type UserscriptValidation } from './scripts.ts'
 import { configuredBrowserActions, configuredBrowserTools, type AutomationMode } from './freedom.ts'
-import { filterOpencliCatalog, parseOpencliCatalog, type OpencliCatalogFilter, type OpencliCatalogItem } from './opencli-catalog.ts'
+import { describeOpencliError, filterOpencliCatalog, parseOpencliCatalog, parseOpencliCatalogPage, parseOpencliFailure, parseOpencliHelp, type OpencliCatalogFilter, type OpencliCatalogItem } from './opencli-catalog.ts'
 import { UsageGovernor } from './usage-policy.ts'
+import { DEFAULT_SEARCH_TIMEOUT_MS, MAX_RESULTS, POLL_MS, SearchJudge, navigationFailure, normalizeSample, signalsExpression, landedUrl, type PlatformSpec, type SearchItem, type SearchPageResult, type Verdict } from './search-signals.ts'
+import { LoginService, type LoginCheckResult, type LoginHelp, type LoginOpenResult, type LoginPlan, type LoginProbeResult, type LoginProfilesView, type LoginSeams, type SiteTurn } from './login-service.ts'
+import type { LoginAction, LoginOutcome } from './login-status.ts'
 import { PolicyOverlayStore, domainBase, type AuditEntry, type ChangeMeta, type Direction, type PolicyChange, type PolicyDiff } from './policy-overlay.ts'
 import { installDialogGuard } from './dialogs.ts'
 import { Lease, type Claim } from './lease.ts'
@@ -57,11 +61,18 @@ const DEFAULT_MAX_SESSIONS = 8
 
 /** How long opening a profile waits for a closing session that is still saving the same login state. */
 const WRITE_BACK_WAIT_MS = 5_000
+/** How long a one-off operation waits for those before it on the same login state file. */
+const STATE_TURN_WAIT_MS = 60_000
 /** How long `close()` waits for login states being saved and pages being opened before it closes the browser anyway. */
 const SHUTDOWN_WAIT_MS = 10_000
 
 function assertHttpUrl(url: string): void {
   if (!['http:', 'https:'].includes(new URL(url).protocol)) throw new Error('browser navigation requires an HTTP(S) URL')
+}
+
+/** `url` when it is an HTTP(S) address. */
+function httpAddress(url: unknown): string | undefined {
+  try { return ['http:', 'https:'].includes(new URL(String(url)).protocol) ? String(url) : undefined } catch { return undefined }
 }
 
 /** Wait for all promises to settle, at most `ms`. Never rejects; false when the time ran out. */
@@ -76,6 +87,25 @@ async function settleWithin(promises: readonly Promise<unknown>[], ms: number): 
   return settled
 }
 
+/** How long one look at a page may take: a script that never returns must not hold a login file. */
+const PAGE_READ_MS = 5_000
+
+/** The same for reading the whole content of a page. */
+const PAGE_CONTENT_MS = 30_000
+
+/** `page.evaluate` has no time limit of its own. */
+const evaluateWithin = (page: any, expression: string, ms: number): Promise<unknown> => answerWithin(page.evaluate(expression), ms)
+
+/** What a page was asked, or an error when it does not answer in time. */
+async function answerWithin<T>(asked: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const read = Promise.resolve(asked)
+  read.catch(() => {})
+  try {
+    return await Promise.race([read, new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error('the page did not answer in time')), ms) })])
+  } finally { clearTimeout(timer) }
+}
+
 export interface RenderRule {
   hostname: string
   contentSelectors: string[]
@@ -87,6 +117,10 @@ export interface RenderResult {
   text: string
   html: string
   usedRule?: string
+  /** The HTTP status that ended the navigation: after redirects that of the host they led to, which need not be the one that was asked; a page that moved on by script afterwards (`finalUrl`) does not change it. An error page is returned, not thrown. Only present for a call honored as `pacedBy: 'caller'`, so the usual result shape is unchanged. */
+  status?: number
+  /** See {@link landedUrl}. */
+  finalUrl?: string
 }
 
 export interface SnapshotResult {
@@ -95,21 +129,11 @@ export interface SnapshotResult {
   screenshotPath?: string
   htmlPath: string
   usedRule?: string
+  /** See {@link landedUrl}. */
+  finalUrl?: string
 }
 
-/** Structural platform-search spec (matches web-search-pro's PlatformSearchSpec). */
-export interface PlatformSpec {
-  item: string
-  title: string
-  link: string
-  text?: string
-}
-
-export interface SearchItem {
-  url: string
-  title: string
-  snippet?: string
-}
+export type { PlatformSpec, SearchItem, SearchPageState, SearchPageResult } from './search-signals.ts'
 
 export interface InteractiveState {
   url: string
@@ -241,6 +265,10 @@ export interface BrowserStatus {
   headless: boolean
   opencliEnabled: boolean
   opencliInstalled: boolean
+  /** Version read from the installed OpenCLI's package.json. */
+  opencliVersion?: string
+  /** Set when the installed OpenCLI is a version this plugin does not support (3.x): every opencli.* action refuses it with this text. */
+  opencliUnsupported?: string
   opencliEntryPath?: string
   /** Where OpenCLI was found (`plugin`, `path`, `global-npm`, ...). Absent when it is not installed. */
   opencliSource?: OpencliSource
@@ -282,9 +310,10 @@ export interface BrowserStatus {
   usageGovernor: ReturnType<UsageGovernor['snapshot']>
   /**
    * `writeBack` is the last save of a `persistState` profile in this process: `kept` means the closing context had lost
-   * every cookie, so the file was left alone. It never holds cookie names, values or paths.
+   * every cookie, so the file was left alone; `skipped` that a one-off operation got an answer that refused the login, so
+   * nothing was saved. It never holds cookie names, values or paths.
    */
-  authProfiles: { id: string; allowedDomains: string[]; persistState: boolean; writeBack?: { outcome: WriteBackOutcome | 'failed'; at: string; reason?: string } }[]
+  authProfiles: { id: string; allowedDomains: string[]; persistState: boolean; writeBack?: WriteBackReport }[]
   rulePacks: string[]
   builtinScripts: string[]
   externalUserscriptsRequireApproval: boolean
@@ -292,6 +321,9 @@ export interface BrowserStatus {
   activeUrl?: string
   activeAuthProfile?: string
 }
+
+/** The last save of a login state. `reason` says why it failed or was skipped, or why only new values were saved. */
+export interface WriteBackReport { outcome: WriteBackOutcome | 'skipped' | 'failed'; at: string; reason?: string }
 
 /** Rules-aware content extractor (runs in the page). */
 const EXTRACTOR_FN = `(ruleList) => {
@@ -324,26 +356,6 @@ const EXTRACTOR_FN = `(ruleList) => {
   return { title, text, html: doc.documentElement.outerHTML.slice(0, 2000000), usedRule: rule ? rule.hostname : null }
 }`
 
-/** Platform search-page list extractor (runs in the page). */
-const LIST_EXTRACTOR = `(spec) => {
-  const items = []
-  const nodes = document.querySelectorAll(spec.item)
-  for (let i = 0; i < nodes.length && items.length < 20; i++) {
-    const el = nodes[i]
-    const titleEl = spec.title ? el.querySelector(spec.title) : null
-    const linkEl = spec.link ? el.querySelector(spec.link) : null
-    const textEl = spec.text ? el.querySelector(spec.text) : null
-    const title = (titleEl ? titleEl.textContent : el.textContent || '').trim().replace(/\\s+/g, ' ')
-    let url = linkEl ? (linkEl.href || linkEl.getAttribute('href') || '') : ''
-    if (url && url.startsWith('/')) url = location.origin + url
-    if (!url && linkEl === null && titleEl) { const a = titleEl.closest ? titleEl.closest('a') : null; if (a) url = a.href }
-    const snippet = textEl ? (textEl.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 300) : ''
-    if (!url || !title || title.length < 2) continue
-    items.push({ url, title, snippet })
-  }
-  return items
-}`
-
 const CRAWL_EXTRACTOR = `(maxChars) => {
   const root = document.querySelector('article, main, [role="main"]') || document.body
   const text = ((root && (root.innerText || root.textContent)) || '').replace(/\\n{3,}/g, '\\n\\n').trim().slice(0, maxChars)
@@ -367,12 +379,8 @@ function capText(text: string, maxChars: number): string {
   return text.slice(0, maxChars) + '\n\n(Content truncated at ' + maxChars + ' characters.)'
 }
 
-function specArg(spec: PlatformSpec): Record<string, unknown> {
-  return { item: spec.item, title: spec.title, link: spec.link, text: spec.text ?? '' }
-}
-
 function evaluateExtractor(page: any, rules: readonly RenderRule[]): Promise<any> {
-  return page.evaluate('(' + EXTRACTOR_FN + ')(' + JSON.stringify(rules) + ')')
+  return evaluateWithin(page, '(' + EXTRACTOR_FN + ')(' + JSON.stringify(rules) + ')', PAGE_CONTENT_MS)
 }
 
 function storageStateOptions(statePath: string | undefined, label: string, allowMissing = false): { storageState?: string } {
@@ -497,6 +505,20 @@ function timeLeft(ms: number, opts: CallOptions): number {
   return opts.deadlineAt === undefined ? ms : Math.max(1, Math.min(ms, opts.deadlineAt - Date.now() - 100))
 }
 
+/** Who paces a visit (see {@link BrowserService.callerPaced}). */
+interface Pacing { authProfile?: string; pacedBy?: string }
+
+interface SearchOptions { signal?: AbortSignal; count?: number; waitMs?: number; cookies?: { name: string; value: string; domain: string; path: string }[]; authProfile?: string; rulePack?: string; /** `'caller'`: the caller paces this host; honored only with an `authProfile` that covers the host. */ pacedBy?: 'caller' }
+
+export interface SearchPageOptions extends SearchOptions {
+  /** How long to wait for a verdict once navigation is over (default 12 s); also the navigation limit. */
+  timeoutMs?: number
+  /** Navigation limit when it should be longer than `timeoutMs` (searchResults keeps its 30 s). */
+  navigationTimeoutMs?: number
+  /** Answer `rate_limited` at once, instead of waiting, when the usage governor holds this host longer than `timeoutMs` because of an earlier error. searchResults turns this off. */
+  failFastOnCooldown?: boolean
+}
+
 interface EnsurePageOptions extends CallOptions { authProfile?: string; rulePack?: string; context?: ContextOptions; hosts?: readonly string[] }
 
 /** What a context was created with, and how it ended. */
@@ -504,6 +526,10 @@ interface HeldContext {
   profile?: ResolvedAuthProfile
   /** What a `persistState` context loaded, to tell at the end what it changed (see auth-state.ts). */
   baseline?: StorageState
+  /** One-off operations on a `persistState` file: what the site answered so far, which decides how much of the state is saved. Absent for a session's context: everything is. */
+  answer?: AnswerRecord
+  /** One-off operations: gives up the turn on the state file. */
+  release?: () => void
   /** Set once it is being ended: its login state saved, then the context closed. Rejects when the save failed. */
   ended?: Promise<void>
 }
@@ -514,8 +540,11 @@ interface CreatedContext {
   profile?: ResolvedAuthProfile
   rulePack?: ResolvedRulePack
   contextOptions: ContextOptions
-  claim: Claim
+  claim: NavigationClaim
 }
+
+/** What a navigation checks before it starts, and where it notes what the site answered (one-off operations only). */
+type NavigationClaim = Claim & { answer?: AnswerRecord }
 
 interface EnsuredPage {
   page: any
@@ -603,6 +632,12 @@ export interface SessionIdentity {
   readonly session?: { readonly id?: unknown }
 }
 
+/**
+ * The key of the one method only the settings card's RPC may call (the login page opener). A symbol that is not
+ * exported from the package entry, so the `browser` service other plugins hold has no method by that name.
+ */
+export const CARD_OPEN_LOGIN: unique symbol = Symbol('dsh-browser.card-open-login')
+
 export class BrowserService {
   private browser: any
   private launching?: Promise<any>
@@ -616,12 +651,19 @@ export class BrowserService {
   /** The managed policy overlay merged over the configured authProfiles and usagePolicy (see policy-overlay.ts). */
   private readonly policyStore: PolicyOverlayStore
   private opencliCatalogCache?: OpencliCatalogItem[]
+  private opencliCatalogLoading?: Promise<OpencliCatalogItem[]>
+  /** Commands whose rows came without arguments (OpenCLI 2.x): their `--help -f json` fills them in on demand. */
+  private opencliNeedsHelp = new Set<string>()
+  /** Per command: what `--help -f json` said (a failure is not remembered). */
+  private readonly opencliHelpCache = new Map<string, { args: unknown[]; domain?: string; example?: string }>()
   /** How every context of this service was created and ended. */
   private readonly held = new WeakMap<object, HeldContext>()
   /** The contexts that are not being ended yet, one-off ones included: `close()` has to save and close them. */
   private readonly contexts = new Set<any>()
   /** Login states being saved. A save whose lease has ended writes nothing and reports nothing any more. */
-  private readonly saves = new Map<Promise<void>, { profile: string; file: string; lease: Lease }>()
+  private readonly saves = new Map<Promise<void>, { profile: string; key: string; lease: Lease }>()
+  /** Turns of one-off operations on a state file, from reading it until their own save is done. */
+  private stateTurns = new StateQueue()
   /** Order in which contexts were ended, and per state file which of its entries the saves under way have changed. */
   private saveClock = 0
   private readonly ledgers = new Map<string, SaveLedger>()
@@ -632,18 +674,21 @@ export class BrowserService {
   private shutdown?: Promise<void>
   private readonly shutdownWaitMs: number = SHUTDOWN_WAIT_MS
   private readonly writeBackWaitMs: number = WRITE_BACK_WAIT_MS
+  private readonly stateTurnWaitMs: number = STATE_TURN_WAIT_MS
   /** Last save per auth profile id, for `runtime.status`. */
-  private readonly lastWriteBack = new Map<string, { outcome: WriteBackOutcome | 'failed'; at: string; reason?: string }>()
+  private readonly lastWriteBack = new Map<string, WriteBackReport>()
   /** Per-session exploration journals (see src/journal.ts). Released with the session, never written to disk. */
   private readonly journals = new Map<string, SessionJournal>()
   /** How many sessions may hold a context+page at once before LRU eviction. */
   private readonly sessionLimit: number
+  /** OpenCLI login profiles: which Chrome profile a platform runs in, and what was seen of its logins. */
+  private readonly login: LoginService
 
   /**
    * `probe` replaces what the service reads from the machine (system browsers, file existence); tests use it, the
    * plugin never passes it.
    */
-  constructor(private readonly config: ResolvedConfig, private readonly probe: { systemBrowsers?: () => SystemBrowser[]; exists?: (file: string) => boolean } = {}) {
+  constructor(private readonly config: ResolvedConfig, private readonly probe: { systemBrowsers?: () => SystemBrowser[]; exists?: (file: string) => boolean; login?: LoginSeams } = {}) {
     this.policyStore = new PolicyOverlayStore({
       file: config.policyOverlayFile,
       authDir: config.authDir,
@@ -655,6 +700,7 @@ export class BrowserService {
     const effective = this.policyStore.effective()
     this.authProfiles = new AuthProfileStore(effective.authProfiles)
     this.usageGovernor = new UsageGovernor(effective.usagePolicy)
+    this.login = new LoginService(config, (args, opts) => this.opencli(args, opts), probe.login, () => this.life, id => this.liveAuthProfile(id))
     this.sessionLimit = Math.max(1, Number.isInteger(config.maxSessions) ? config.maxSessions : DEFAULT_MAX_SESSIONS)
   }
 
@@ -665,6 +711,12 @@ export class BrowserService {
   // -- policy overlay: restriction settings an agent may edit ---------------------------------
 
   /** Pick up an overlay file that changed on disk (another process, the panel). Cheap: one stat. */
+  /** A login profile (AuthProfile) by its own id, with the policy changes another process has made since. */
+  private liveAuthProfile(id: string): AuthProfileConfig | undefined {
+    this.refreshPolicy()
+    return this.authProfiles.get(id)
+  }
+
   private refreshPolicy(): void {
     if (this.policyStore.refresh()) this.applyEffectivePolicy()
   }
@@ -720,6 +772,11 @@ export class BrowserService {
       || profile.allowedDomains.some(domain => !hostAllowed(domainBase(domain), now.allowedDomains))
   }
 
+  /** The warnings found at startup, plus those of a login-profile edit saved since (the live settings are read again). */
+  private configWarnings(): string[] {
+    return [...new Set([...this.config.configWarnings, ...this.config.login.current().warnings, ...this.config.routing.current().warnings, ...this.config.help.current().warnings])]
+  }
+
   /** The effective policy, where each value comes from, and the newest audit entries. */
   policyReport(opts: { auditLimit?: number; viewerSession?: string } = {}): Record<string, unknown> {
     this.refreshPolicy()
@@ -746,7 +803,7 @@ export class BrowserService {
       ...this.policyStore.warning ? { warning: this.policyStore.warning } : {},
       allowPrivateHosts: this.config.allowPrivateHosts,
       authDir: this.config.authDir,
-      ...this.config.configWarnings.length ? { configWarnings: this.config.configWarnings } : {},
+      ...this.configWarnings().length ? { configWarnings: this.configWarnings() } : {},
       authProfiles: profiles,
       removedByOverlay: Object.entries(overlay.authProfiles).filter(([, entry]) => entry === null).map(([id]) => id).sort(),
       usagePolicy: Object.fromEntries(Object.entries(effective.usagePolicy).map(([key, value]) => [key, { value, baseline: baseline.usagePolicy[key], overridden: Object.hasOwn(overlay.usagePolicy, key) }])),
@@ -1001,24 +1058,47 @@ export class BrowserService {
     return runNode(browserRuntimeCliPath(this.config.browserRuntime), ['install', 'chromium'], { timeoutMs: 600_000, signal: undefined, maxOutput: 256 * 1024 })
   }
 
+  /**
+   * `pacedBy: 'caller'` is honored only with an `authProfile` whose `allowedDomains` cover the URL's host (the user's own
+   * login scope); anything else is ignored. A caller-paced call keeps the global concurrency slot and the success
+   * bookkeeping, but skips the per-host delay, burst and cooldown, and never retries 429 / 5xx: the caller backs off itself.
+   */
+  private callerPaced(url: string, opts: Pacing): boolean {
+    if (opts.pacedBy !== 'caller' || typeof opts.authProfile !== 'string' || !opts.authProfile) return false
+    try {
+      const profile = this.liveAuthProfile(opts.authProfile)
+      return !!profile && hostAllowed(new URL(url).hostname, profile.allowedDomains ?? [])
+    } catch { return false }
+  }
+
   /** `claim` is checked when the site's turn has come, and for every retry: the wait can be long. */
-  private async navigate(page: any, url: string, options: Record<string, unknown>, claim: Claim, signal?: AbortSignal): Promise<any> {
+  private async navigate(page: any, url: string, options: Record<string, unknown>, claim: NavigationClaim, signal?: AbortSignal, pacing?: Pacing): Promise<any> {
+    let callerPaced = !!pacing
     const ended = signal ? AbortSignal.any([signal, claim.signal]) : claim.signal
-    const go = () => { claim.check(); return page.goto(url, options) }
+    const go = () => { claim.check(); claim.answer?.opening(url); return page.goto(url, options) }
     let response: any
+    /** Where the last attempt ended: the host whose answer it was, not always the one that was asked. */
+    let landed: string | undefined
     for (let attempt = 0; attempt <= this.usageGovernor.policy.retryLimit; attempt++) {
-      try { response = await this.usageGovernor.run(url, go, ended) } catch (error) {
+      try { response = await this.usageGovernor.run(url, go, ended, { skipHost: callerPaced, ...landed ? { leadsTo: landed } : {} }) } catch (error) {
         claim.check()
         throw error
       }
       const status = Number(response?.status?.() ?? 0)
-      if (status >= 200 && status < 400) this.usageGovernor.noteResponse(url, status)
+      claim.answer?.document(status)
+      landed = httpAddress(response?.url?.())
+      if (status >= 200 && status < 400) this.usageGovernor.noteLanding(url, landed, status)
+      // A redirect that ends outside the login file's domains is not the caller's to pace: from here on the usual limits apply.
+      if (pacing && callerPaced) {
+        if (this.callerPaced(landed ?? url, pacing)) return response
+        callerPaced = false
+      }
       if (![429, 502, 503, 504].includes(status)) return response
       const rawRetryAfter = String(response?.headers?.()?.['retry-after'] ?? '')
       const retryAfterMs = /^\d+(?:\.\d+)?$/.test(rawRetryAfter)
         ? Number(rawRetryAfter) * 1000
         : (Number.isFinite(Date.parse(rawRetryAfter)) ? Math.max(Date.parse(rawRetryAfter) - Date.now(), 0) : undefined)
-      this.usageGovernor.noteResponse(url, status, retryAfterMs)
+      this.usageGovernor.noteLanding(url, landed, status, retryAfterMs)
       if (attempt === this.usageGovernor.policy.retryLimit) return response
     }
     return response
@@ -1041,11 +1121,15 @@ export class BrowserService {
    * A context with the login state and rule pack the options resolve to. Without a `url` (a page opened blank) there is
    * no host to check the profile against: its state is loaded all the same, still cut to its domains, and the first
    * navigation through the service checks the host. It is created for `lease`, which is checked after every wait, as is
-   * whether the profile is still what it was; a context that exists by then is closed.
+   * whether the profile is still what it was; a context that exists by then is closed. `signal` cancels the call.
+   *
+   * One-off operations (not `interactive`) on a `persistState` file take turns: the turn starts before the file is read
+   * and ends when {@link endContext} has saved the state, so two of them never use the same one-time token. It is taken
+   * before any slot of the usage governor, which navigation asks for later.
    */
-  private async transientContext(url: string | undefined, opts: { authProfile?: string; rulePack?: string; anonymous?: boolean; context?: ContextOptions; interactive?: boolean; lease?: Lease } = {}): Promise<CreatedContext> {
+  private async transientContext(url: string | undefined, opts: { authProfile?: string; rulePack?: string; anonymous?: boolean; context?: ContextOptions; interactive?: boolean; lease?: Lease; signal?: AbortSignal } = {}): Promise<CreatedContext> {
     if (url !== undefined) assertHttpUrl(url)
-    const lease = opts.lease ?? this.life
+    const lease = new Lease(opts.lease ?? this.life, opts.signal)
     lease.check()
     this.refreshPolicy()
     const profileId = opts.anonymous ? undefined : (opts.authProfile ?? this.config.defaultAuthProfile)
@@ -1055,57 +1139,74 @@ export class BrowserService {
       if (profile && this.profileLost(profile)) throw new Error(`auth profile ${profile.id} has been changed or removed while this call was running; nothing more is done with its login state`)
     }
     const rulePack = url === undefined ? undefined : resolveRulePack(this.config.rulePacks, opts.rulePack, url)
-    if (profile?.persistState && await this.savesSettled(profile.storageStatePath)) {
-      lease.check()
-      // The policy may have changed during the wait.
-      this.refreshPolicy()
-      profile = this.authProfiles.resolve(profile.id, url)
-    }
-    const stateOptions = profile
-      ? storageStateOptions(profile.storageStatePath, `auth profile ${profile.id}`, profile.persistState)
-      : (!opts.anonymous ? storageStateOptions(this.config.storageStatePath, 'global') : {})
-    let scopedState: StorageState | undefined
-    if (profile && stateOptions.storageState) {
-      try {
-        scopedState = scopeState(readStateFile(profile.storageStatePath), profile.allowedDomains)
-      } catch (error) {
-        throw error instanceof StateFileError ? new Error(`auth profile ${profile.id} storageState file ${error.message}`) : error
-      }
-    }
-    const applied = opts.context ?? this.config.contextDefaults
-    const contextOptions = { ...stateOptions, ...(scopedState ? { storageState: scopedState } : {}), ...this.contextCreationOptions(applied, opts.interactive === true) }
-    let context: any
-    for (let attempt = 0; attempt < 2; attempt++) {
-      check()
-      const browser = await this.ensure()
-      check()
-      try {
-        context = await browser.newContext(contextOptions)
-        break
-      } catch (error) {
-        check()
-        if (attempt > 0 || this.browserConnected(browser)) throw error
-        this.handleBrowserDisconnected(browser)
-      }
-    }
-    if (!context) throw new Error('dsh-browser: browser context could not be created after reconnecting')
-    const held: HeldContext = profile ? { profile } : {}
+    let release = () => {}
     try {
-      check()
-      if (rulePack?.initScriptPath) await context.addInitScript({ path: rulePack.initScriptPath })
-      if (profile?.persistState) {
-        // The cookies as the browser took them: it drops expired ones and adjusts others, which is no change of ours.
-        const cookies = await context.cookies()
-        held.baseline = scopeState({ cookies, origins: scopedState?.origins }, profile.allowedDomains)
+      // The policy may change during each wait, and with it the file.
+      const resolveAgain = () => {
+        lease.check()
+        this.refreshPolicy()
+        profile = this.authProfiles.resolve(profile!.id, url)
       }
-      check()
+      while (opts.interactive !== true && profile?.persistState) {
+        const { id } = profile
+        const key = stateFileKey(profile.storageStatePath)
+        release = await this.stateTurns.take(key, lease, this.stateTurnWaitMs, () => Object.assign(new Error(`dsh-browser: the login state of auth profile ${id} is in use by other operations for more than ${Math.round(this.stateTurnWaitMs / 1000)} s; try again when they have finished`), { code: 'RATE_LIMITED' }))
+        resolveAgain()
+        if (profile.persistState && stateFileKey(profile.storageStatePath) === key) break
+        release()
+        release = () => {}
+      }
+      if (profile?.persistState && await this.savesSettled(profile.storageStatePath)) resolveAgain()
+      const stateOptions = profile
+        ? storageStateOptions(profile.storageStatePath, `auth profile ${profile.id}`, profile.persistState)
+        : (!opts.anonymous ? storageStateOptions(this.config.storageStatePath, 'global') : {})
+      let scopedState: StorageState | undefined
+      if (profile && stateOptions.storageState) {
+        try {
+          scopedState = scopeState(readStateFile(profile.storageStatePath), profile.allowedDomains)
+        } catch (error) {
+          throw error instanceof StateFileError ? new Error(`auth profile ${profile.id} storageState file ${error.message}`) : error
+        }
+      }
+      const applied = opts.context ?? this.config.contextDefaults
+      const contextOptions = { ...stateOptions, ...(scopedState ? { storageState: scopedState } : {}), ...this.contextCreationOptions(applied, opts.interactive === true) }
+      let context: any
+      for (let attempt = 0; attempt < 2; attempt++) {
+        check()
+        const browser = await this.ensure()
+        check()
+        try {
+          context = await browser.newContext(contextOptions)
+          break
+        } catch (error) {
+          check()
+          if (attempt > 0 || this.browserConnected(browser)) throw error
+          this.handleBrowserDisconnected(browser)
+        }
+      }
+      if (!context) throw new Error('dsh-browser: browser context could not be created after reconnecting')
+      const held: HeldContext = { ...profile ? { profile } : {}, ...!opts.interactive && profile?.persistState ? { answer: new AnswerRecord() } : {}, release }
+      try {
+        check()
+        if (rulePack?.initScriptPath) await context.addInitScript({ path: rulePack.initScriptPath })
+        if (profile?.persistState) {
+          // The cookies as the browser took them: it drops expired ones and adjusts others, which is no change of ours.
+          const cookies = await context.cookies()
+          held.baseline = scopeState({ cookies, origins: scopedState?.origins }, profile.allowedDomains)
+        }
+        if (held.answer) this.watchAnswers(context, held.answer, profile!)
+        check()
+      } catch (error) {
+        await context.close().catch(() => {})
+        throw error
+      }
+      this.held.set(context, held)
+      this.contexts.add(context)
+      return { context, contextOptions: applied, claim: { check, signal: lease.signal, ...held.answer ? { answer: held.answer } : {} }, ...profile ? { profile } : {}, ...rulePack ? { rulePack } : {} }
     } catch (error) {
-      await context.close().catch(() => {})
+      release()
       throw error
     }
-    this.held.set(context, held)
-    this.contexts.add(context)
-    return { context, contextOptions: applied, claim: { check, signal: lease.signal }, ...profile ? { profile } : {}, ...rulePack ? { rulePack } : {} }
   }
 
   /** The page of a one-off context. */
@@ -1118,6 +1219,47 @@ export class BrowserService {
   }
 
   /**
+   * Note every answer the site gives a one-off operation, the moment it arrives: also those of navigations that the page,
+   * a script or a recipe step starts, and whatever becomes of the operation afterwards. What counts is the main document
+   * of the operation's own page, and of a popup when the login covers its host (a popup elsewhere says nothing about it).
+   */
+  private watchAnswers(context: any, answer: AnswerRecord, profile: ResolvedAuthProfile): void {
+    let own: any
+    context.on('page', (page: any) => {
+      if (own) return
+      own = page
+      page.on('framenavigated', (frame: any) => { if (frame === page.mainFrame()) answer.movedTo(String(frame.url())) })
+    })
+    context.on('response', (response: any) => {
+      try {
+        if (!response.request().isNavigationRequest()) return
+        let frame: any
+        // The first document of a popup comes before its page; the call throws then.
+        try { frame = response.frame() } catch { /* a popup */ }
+        if (frame?.parentFrame()) return
+        if (frame?.page() === own || hostAllowed(new URL(response.url()).hostname, profile.allowedDomains ?? [])) answer.document(Number(response.status()))
+      } catch { /* the page is gone */ }
+    })
+  }
+
+  /**
+   * The last look of a one-off operation that ran to its end: where the page is, and whether it is a login or captcha wall
+   * (only read when there is a login to lose). An operation that does not get here was broken off.
+   */
+  private async finishAnswer(context: any, page: any, signal?: AbortSignal): Promise<void> {
+    const { answer, baseline } = this.held.get(context) ?? {}
+    if (!answer) return
+    answer.movedTo(String(page.url?.() ?? ''))
+    if (baseline?.cookies.length && answer.note.kind !== 'refused') {
+      try {
+        const sample = normalizeSample(await evaluateWithin(page, signalsExpression({ item: 'dsh-browser-none', title: '', link: '' }), PAGE_READ_MS))
+        if (sample && (sample.captcha || sample.login)) answer.add({ kind: 'normal', wall: true })
+      } catch { /* the page is gone or moving: what it answered has to do */ }
+    }
+    if (!signal?.aborted) answer.finish()
+  }
+
+  /**
    * End a context, once: save the login state if it holds one (see {@link save}), then close it. A failed save rejects, so
    * it is never reported as success; the context is closed all the same.
    */
@@ -1127,9 +1269,12 @@ export class BrowserService {
     this.held.set(context, held)
     this.contexts.delete(context)
     const { profile } = held
-    const saved = profile?.persistState ? this.save(context, profile, held.baseline, page) : Promise.resolve(page?.close()).catch(() => {})
+    const saved = profile?.persistState ? this.save(context, profile, held, page) : Promise.resolve(page?.close()).catch(() => {})
     held.ended = (async () => {
-      try { await saved } finally { await context.close().catch(() => {}) }
+      try { await saved } finally {
+        held.release?.()
+        await context.close().catch(() => {})
+      }
     })()
     // Whoever waits for it gets the failure; nobody has to.
     held.ended.catch(() => {})
@@ -1140,19 +1285,29 @@ export class BrowserService {
    * Merge what a `persistState` context changed into the state file (see auth-state.ts). A failure leaves the file as it
    * was. Settles when the state is saved, which is all that other openings and `close()` have to wait for.
    *
+   * For a one-off operation the site's answer decides (see {@link AnswerRecord}): refused, nothing is written; a temporary
+   * failure, only new values are; a login or captcha page that took cookies away counts as refused.
+   *
    * Each save has its own lease: once `close()` has given it up and said so, it must not write, retry or report.
    */
-  private save(context: any, profile: ResolvedAuthProfile, baseline: StorageState = { cookies: [], origins: [] }, page?: any): Promise<void> {
+  private save(context: any, profile: ResolvedAuthProfile, { baseline = { cookies: [], origins: [] }, answer: record }: HeldContext, page?: any): Promise<void> {
     const lease = new Lease()
     const file = path.resolve(profile.storageStatePath)
-    const ledger: SaveLedger = this.ledgers.get(file) ?? new Map()
-    this.ledgers.set(file, ledger)
+    const key = stateFileKey(file)
+    const ledger: SaveLedger = this.ledgers.get(key) ?? new Map()
+    this.ledgers.set(key, ledger)
+    const report = (outcome: WriteBackReport['outcome'], reason?: string) => void this.lastWriteBack.set(profile.id, { outcome, at: new Date().toISOString(), ...reason ? { reason } : {} })
     const turn = { order: ++this.saveClock, ledger }
     const done = (async () => {
       if (page) await page.close().catch(() => {})
+      // A page whose script never returns would hold up the reading of the state, and with it the file. Closed, it cannot answer anything new either.
+      if (record) await Promise.all((context.pages?.() ?? []).map((open: any) => open.close().catch(() => {})))
+      const answer: AnswerNote = record?.note ?? { kind: 'normal' }
+      if (answer.kind === 'refused') return report('skipped', answer.reason)
       let state: StorageState
       try {
-        state = await context.storageState()
+        const read = await readContextState(context)
+        state = { ...scopeState(read.state, profile.allowedDomains), databasesRead: read.databasesRead }
       } catch (error) {
         lease.check()
         // A crashed browser cannot provide state. That must not stop the session from opening again, so it is only recorded;
@@ -1162,19 +1317,22 @@ export class BrowserService {
         if (closed && !this.life.ended) return
         throw failure
       }
+      lease.check()
+      if (answer.kind === 'normal' && answer.wall && lostCookies(baseline, state)) return report('skipped', 'a login or captcha page, and the state lost cookies')
+      if (answer.kind === 'failed') state = withoutLosses(baseline, state)
       try {
-        const outcome = await writeBackStateWithRetry(file, profile.allowedDomains, baseline, scopeState(state, profile.allowedDomains), { turn, check: () => lease.check() })
-        this.lastWriteBack.set(profile.id, { outcome, at: new Date().toISOString() })
+        const outcome = await writeBackStateWithRetry(file, profile.allowedDomains, baseline, state, { turn, check: () => lease.check() })
+        report(outcome, answer.kind === 'failed' ? `only new values are saved: ${answer.reason}` : undefined)
       } catch (error) {
         lease.check()
         throw this.saveFailed(profile.id, error instanceof StateFileError ? 'the state file ' + error.message : 'unexpected error')
       }
     })()
-    this.saves.set(done, { profile: profile.id, file, lease })
+    this.saves.set(done, { profile: profile.id, key, lease })
     const forget = () => {
       this.saves.delete(done)
       // Only a save that is still under way can land late; one that starts from here on is the newest.
-      if (this.ledgers.get(file) === ledger && ![...this.saves.values()].some(save => save.file === file)) this.ledgers.delete(file)
+      if (this.ledgers.get(key) === ledger && ![...this.saves.values()].some(save => save.key === key)) this.ledgers.delete(key)
     }
     done.then(forget, forget)
     return done
@@ -1188,7 +1346,8 @@ export class BrowserService {
 
   /** Wait (bounded) for login states being saved to one file. Says whether there was anything to wait for. */
   private async savesSettled(file: string): Promise<boolean> {
-    const pending = [...this.saves].filter(([, save]) => save.file === path.resolve(file)).map(([done]) => done)
+    const key = stateFileKey(file)
+    const pending = [...this.saves].filter(([, save]) => save.key === key).map(([done]) => done)
     await settleWithin(pending, this.writeBackWaitMs)
     return pending.length > 0
   }
@@ -1198,8 +1357,9 @@ export class BrowserService {
   async render(
     url: string,
     rules: readonly RenderRule[],
-    opts: { signal?: AbortSignal; maxChars?: number; waitMs?: number; authProfile?: string; rulePack?: string } = {},
+    opts: { signal?: AbortSignal; maxChars?: number; waitMs?: number; authProfile?: string; rulePack?: string; /** `'caller'`: the caller paces this host (see {@link BrowserService.callerPaced}); honored only with an `authProfile` that covers the host. */ pacedBy?: 'caller' } = {},
   ): Promise<RenderResult> {
+    const paced = this.callerPaced(url, opts)
     const session = await this.transientContext(url, opts)
     const page = await this.firstPage(session)
     const signal = opts.signal
@@ -1208,16 +1368,21 @@ export class BrowserService {
     else signal?.addEventListener('abort', onAbort)
     try {
       page.setDefaultTimeout(20_000)
-      await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: 25_000 }, session.claim, signal)
+      const response = await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: 25_000 }, session.claim, signal, paced ? opts : undefined)
       await page.waitForLoadState('networkidle', { timeout: 8_000 }).catch(() => {})
       await applyRuleSteps(page, session.rulePack)
       if (opts.waitMs) await page.waitForTimeout(opts.waitMs)
       const data = await evaluateExtractor(page, rules)
+      const finalUrl = landedUrl(page)
+      const status = Number(response?.status?.() ?? 0)
+      await this.finishAnswer(session.context, page, signal)
       return {
         title: String(data.title ?? ''),
         text: capText(String(data.text ?? '').replace(/\n{3,}/g, '\n\n').trim(), opts.maxChars ?? 200_000),
         html: String(data.html ?? ''),
         ...data.usedRule ? { usedRule: String(data.usedRule) } : {},
+        ...paced && status ? { status } : {},
+        ...finalUrl ? { finalUrl } : {},
       }
     } catch (error) {
       throw new Error('browser render failed for ' + url + ': ' + String(error).slice(0, 300))
@@ -1230,33 +1395,37 @@ export class BrowserService {
   async snapshot(
     url: string,
     rules: readonly RenderRule[],
-    opts: { signal?: AbortSignal; outDir: string; maxChars?: number; authProfile?: string; rulePack?: string; screenshot?: boolean },
+    opts: { signal?: AbortSignal; outDir: string; maxChars?: number; authProfile?: string; rulePack?: string; screenshot?: boolean; /** As for {@link render}. */ pacedBy?: 'caller' },
   ): Promise<SnapshotResult> {
+    const paced = this.callerPaced(url, opts)
     const session = await this.transientContext(url, opts)
     const page = await this.firstPage(session)
     const signal = opts.signal
     const onAbort = () => void page.close().catch(() => {})
     if (signal?.aborted) onAbort()
     else signal?.addEventListener('abort', onAbort)
-    fs.mkdirSync(opts.outDir, { recursive: true })
     const stamp = Date.now() + '-' + uid().slice(0, 8)
     const screenshotPath = opts.screenshot === false ? undefined : path.join(opts.outDir, stamp + '.png')
     const htmlPath = path.join(opts.outDir, stamp + '.html')
     try {
+      fs.mkdirSync(opts.outDir, { recursive: true })
       page.setDefaultTimeout(25_000)
-      await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: 30_000 }, session.claim, signal)
+      await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: 30_000 }, session.claim, signal, paced ? opts : undefined)
       await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => {})
       await applyRuleSteps(page, session.rulePack)
       if (screenshotPath) await page.screenshot({ path: screenshotPath, fullPage: true })
-      const html = await page.content()
+      const html = await answerWithin<string>(page.content(), PAGE_CONTENT_MS)
       fs.writeFileSync(htmlPath, html, 'utf8')
       const data = await evaluateExtractor(page, rules)
+      const finalUrl = landedUrl(page)
+      await this.finishAnswer(session.context, page, signal)
       return {
         title: String(data.title ?? ''),
         text: capText(String(data.text ?? '').replace(/\n{3,}/g, '\n\n').trim(), opts.maxChars ?? 200_000),
         ...screenshotPath ? { screenshotPath } : {},
         htmlPath,
         ...data.usedRule ? { usedRule: String(data.usedRule) } : {},
+        ...finalUrl ? { finalUrl } : {},
       }
     } catch (error) {
       throw new Error('browser snapshot failed for ' + url + ': ' + String(error).slice(0, 300))
@@ -1266,33 +1435,85 @@ export class BrowserService {
     }
   }
 
-  async searchResults(
-    url: string,
-    spec: PlatformSpec,
-    opts: { signal?: AbortSignal; count?: number; waitMs?: number; cookies?: { name: string; value: string; domain: string; path: string }[]; authProfile?: string; rulePack?: string } = {},
-  ): Promise<SearchItem[]> {
+  /**
+   * A platform search page with a state instead of a guess (the contract with web-search-pro). Waiting is a race between
+   * signals, not a fixed sleep: the first decisive reading ends it. Cancellation, a service that was closed and
+   * configuration errors (unknown profile, domain not allowed) throw; everything a site or the network does comes back
+   * as `state`.
+   */
+  async searchPage(url: string, spec: PlatformSpec, opts: SearchPageOptions = {}): Promise<SearchPageResult> {
+    const started = Date.now()
+    const paced = this.callerPaced(url, opts)
+    const timeoutMs = Math.min(Math.max(opts.timeoutMs ?? DEFAULT_SEARCH_TIMEOUT_MS, 1_000), 120_000)
+    const want = Math.min(Math.max(opts.count ?? 8, 1), MAX_RESULTS)
+    if (opts.failFastOnCooldown !== false && !paced) {
+      const held = this.usageGovernor.cooldownRemainingMs(url)
+      if (held > timeoutMs) {
+        return { state: 'rate_limited', items: [], tookMs: Date.now() - started, detail: `the usage governor holds this host for another ${Math.ceil(held / 1000)} s after an earlier error (cooldown), longer than the ${Math.round(timeoutMs / 1000)} s limit`, ...opts.authProfile ? { authProfile: opts.authProfile } : {} }
+      }
+    }
     const session = await this.transientContext(url, opts)
+    const { signal } = opts
+    /** Whoever waited may find the service closed, the login profile taken away or the call cancelled: none of that is the site's doing. */
+    const check = () => { session.claim.check(); signal?.throwIfAborted() }
     if (opts.cookies?.length) await session.context.addCookies(opts.cookies).catch(() => {})
     const page = await this.firstPage(session)
-    const signal = opts.signal
     const onAbort = () => void page.close().catch(() => {})
     if (signal?.aborted) onAbort()
     else signal?.addEventListener('abort', onAbort)
+    const finish = (verdict: Pick<SearchPageResult, 'state' | 'detail'>, items: SearchItem[] = [], status?: number): SearchPageResult => {
+      const finalUrl = page.isClosed?.() ? undefined : landedUrl(page)
+      return { state: verdict.state, items, tookMs: Date.now() - started, ...status ? { status } : {}, ...finalUrl ? { finalUrl } : {}, detail: verdict.detail, ...session.profile ? { authProfile: session.profile.id } : {} }
+    }
     try {
       page.setDefaultTimeout(25_000)
-      await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: 30_000 }, session.claim, signal)
-      await page.waitForLoadState('networkidle', { timeout: 8_000 }).catch(() => {})
+      let status = 0
+      try {
+        const response = await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: Math.max(opts.navigationTimeoutMs ?? timeoutMs, timeoutMs) }, session.claim, signal, paced ? opts : undefined)
+        status = Number(response?.status?.() ?? 0)
+      } catch (error) {
+        check()
+        const failure = navigationFailure(error)
+        session.claim.answer?.add(answerOfSearch(failure.state))
+        return finish(failure)
+      }
+      check()
       await applyRuleSteps(page, session.rulePack)
       if (opts.waitMs) await page.waitForTimeout(opts.waitMs)
-      await page.mouse?.wheel(0, 2000).catch(() => {})
-      await page.waitForTimeout(800)
-      const data = await page.evaluate('(' + LIST_EXTRACTOR + ')(' + JSON.stringify(specArg(spec)) + ')')
-      const rows = Array.isArray(data) ? data : []
-      return rows.slice(0, Math.min(Math.max(opts.count ?? 8, 1), 20)).map((r: any) => ({
-        url: String(r.url ?? ''),
-        title: String(r.title ?? ''),
-        ...r.snippet ? { snippet: String(r.snippet) } : {},
-      }))
+      // The judge's budget starts here, when navigation (and any wait the governor imposed on it) is over.
+      const deadlineAt = Date.now() + timeoutMs
+      const judge = new SearchJudge({ ...status ? { status } : {}, startedAt: Date.now(), deadlineAt })
+      const expression = signalsExpression(spec)
+      let verdict: Verdict | undefined = judge.immediate()
+      let items: SearchItem[] = []
+      while (!verdict) {
+        check()
+        if (page.isClosed?.()) { verdict = { state: 'empty_unconfirmed', detail: 'the page was closed before it settled' }; break }
+        let raw: unknown
+        try { raw = await evaluateWithin(page, expression, Math.max(deadlineAt - Date.now(), 500)) } catch (error) {
+          // A navigation in flight destroys the execution context: read again. A selector the page cannot parse is the caller's mistake.
+          if (/not a valid selector|SyntaxError|is not a valid/i.test(String(error))) throw new Error('browser platform search selector is invalid: ' + String(error).slice(0, 200))
+        }
+        const sample = normalizeSample(raw)
+        verdict = judge.observe(sample, Date.now())
+        if (verdict?.state === 'ok') items = sample!.items
+        if (!verdict) await new Promise<void>(resolve => setTimeout(resolve, POLL_MS))
+      }
+      if (verdict.state === 'ok' && items.length < want) {
+        // Lazy lists load on scroll: one scroll, then read again and keep the longer list.
+        await page.mouse?.wheel(0, 2000).catch(() => {})
+        await page.waitForTimeout(800)
+        try {
+          const more = normalizeSample(await evaluateWithin(page, expression, PAGE_READ_MS))
+          if (more && more.items.length >= items.length) items = more.items
+        } catch { /* keep what was read before the scroll */ }
+      }
+      check()
+      // The state shows results first; what is saved also goes by the HTTP status and the page, whichever is stricter.
+      session.claim.answer?.add(answerOfSearch(verdict.state))
+      await this.finishAnswer(session.context, page, signal)
+      check()
+      return finish(verdict, verdict.state === 'ok' ? items.slice(0, want) : [], status)
     } catch (error) {
       throw new Error('browser platform search failed for ' + url + ': ' + String(error).slice(0, 300))
     } finally {
@@ -1301,41 +1522,208 @@ export class BrowserService {
     }
   }
 
+  /** The items of {@link searchPage}: an empty list for any page that has none, and a throw when the page could not be loaded. */
+  async searchResults(url: string, spec: PlatformSpec, opts: SearchOptions = {}): Promise<SearchItem[]> {
+    const found = await this.searchPage(url, spec, { ...opts, navigationTimeoutMs: 30_000, failFastOnCooldown: false })
+    if (found.state === 'network' || found.state === 'timeout') throw new Error('browser platform search failed for ' + url + ': ' + (found.detail ?? found.state))
+    return found.items
+  }
+
   // ── opencli (optional) ───────────────────────────────────────────────────────
 
   opencliAvailable(): boolean {
     if (!this.config.enabled || !this.config.opencliEnabled) return false
-    return opencliLocation() !== undefined
+    return opencliSupport().state === 'ok'
   }
 
   opencli(args: string[], opts: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<CliResult> {
-    if (!this.config.enabled) return Promise.resolve({ code: -1, stdout: '', stderr: 'dsh-browser: browser service is disabled', timedOut: false })
-    if (!this.config.opencliEnabled) return Promise.resolve({ code: -1, stdout: '', stderr: 'dsh-browser: OpenCLI is disabled', timedOut: false })
-    if (!this.opencliAvailable()) return Promise.resolve({ code: -1, stdout: '', stderr: 'dsh-browser: ' + opencliMissingMessage(), timedOut: false })
-    if (args.length < 1 || args.length > 40 || args.some(arg => typeof arg !== 'string' || arg.length > 2_000)) {
-      return Promise.resolve({ code: -1, stdout: '', stderr: 'dsh-browser: OpenCLI requires 1 to 40 arguments, each at most 2000 characters', timedOut: false })
-    }
     // OpenCLI adapters can issue real site traffic outside Playwright, so they
     // share the same approval-independent concurrency and burst buffer.
-    return this.usageGovernor.run(
-      'https://opencli.local/',
-      () => runOpencli(args, { ...opts, signal: opts.signal }),
-      opts.signal,
-    )
+    // A command that is still waiting for its turn is dropped when the service closes; one that runs is left to finish.
+    return this.runOpencliChecked(args, opts, async run => {
+      const { life } = this
+      life.check()
+      try {
+        return await this.usageGovernor.run('https://opencli.local/', () => { life.check(); return run() }, opts.signal ? AbortSignal.any([life.signal, opts.signal]) : life.signal)
+      } catch (error) {
+        life.check()
+        throw error
+      }
+    })
   }
+
+  /** `list` and `--help`: local metadata, no site traffic, so they do not queue behind (or use up) the site pacing. */
+  private opencliLocal(args: string[], opts: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<CliResult> {
+    return this.runOpencliChecked(args, opts, run => run())
+  }
+
+  private runOpencliChecked(args: string[], opts: { timeoutMs?: number; signal?: AbortSignal }, schedule: (run: () => Promise<CliResult>) => Promise<CliResult>): Promise<CliResult> {
+    const refused = (message: string): Promise<CliResult> => Promise.resolve({ code: -1, stdout: '', stderr: 'dsh-browser: ' + message, timedOut: false })
+    if (!this.config.enabled) return refused('browser service is disabled')
+    if (!this.config.opencliEnabled) return refused('OpenCLI is disabled')
+    const support = opencliSupport()
+    if (support.state !== 'ok') return refused(support.state === 'unsupported' ? support.message : opencliMissingMessage())
+    if (args.length < 1 || args.length > 40 || args.some(arg => typeof arg !== 'string' || arg.length > 2_000)) {
+      return refused('OpenCLI requires 1 to 40 arguments, each at most 2000 characters')
+    }
+    return schedule(() => runOpencli(args, { ...opts, signal: opts.signal }))
+  }
+
+  // ── OpenCLI login profiles ───────────────────────────────────────────────────
+
+  /** The configured login profiles with their connection and last-seen states. Answers with the service or OpenCLI off (connected is then `unknown`). */
+  loginProfiles(): Promise<LoginProfilesView> { return this.login.view() }
+
+  /** The login profile a platform search should run in, or undefined when none is configured. Synchronous, no I/O. */
+  loginProfileFor(input: { platform: string }): { id: string; label: string; opencliProfile?: string } | undefined { return this.login.profileFor(input) }
+
+  /**
+   * How to run a platform search: candidates in try order (each marked when it should be skipped and why), the scope
+   * that applies and where it came from, and whether warm tabs are on. Async, with a budget: when the connection state is
+   * not cached (or older than 5 s) it awaits one shared daemon read for at most 800 ms, then falls back to the cache
+   * (at most two minutes old), else unknown (nothing skipped).
+   * Unknown profile ids in `scope`, and ids outside the user's `loginScope`, are ignored (see `scope.ignored`). When no
+   * profile of the scope in effect exists, the one candidate is marked `missing` and `skip`: nothing may be searched with.
+   */
+  loginPlan(input: { platform: string; scope?: string[] }): Promise<LoginPlan> { return this.login.plan(input) }
+
+  /**
+   * Wait for this login profile's turn on this platform: one search at a time, in arrival order, and no sooner than the
+   * platform's `siteRates` spacing (default 2-4 s) after the previous start. Call `release()` when done (idempotent;
+   * a turn not released within 5 minutes is released by force). Rejects with code `SITE_BUSY` after 60 s of waiting, or
+   * with an AbortError when `signal` aborts.
+   */
+  siteTurn(input: { platform: string; profile: string; signal?: AbortSignal }): Promise<SiteTurn> { return this.login.turn(input) }
+
+  /**
+   * Record what a search found for a login profile. Synchronous, never throws, ignores unknown profiles and bad input.
+   * A platform used with a login file (AuthProfile) reports as `profile: 'auth:<AuthProfile id>'`, `platform: '<platform id>'`
+   * (`[a-z0-9_-]{1,32}`), action `search` or `read`; it is recorded when that AuthProfile exists. OpenCLI profiles only have `search`.
+   */
+  reportLoginOutcome(input: { profile: string; platform: string; action: LoginAction; outcome: LoginOutcome; code?: string }): void { this.login.report(input) }
+
+  /** The settings card's "check": runs `whoami` for one platform of one login profile, only when the user asks. */
+  loginCheck(input: { profile: string; platform: string }): Promise<LoginCheckResult> { return this.login.check(input) }
+
+  /**
+   * The quick check before a search: `opencli auth status --site <site>` for one login profile, 10 seconds at most,
+   * through the governed OpenCLI path. It reads the site's key cookies and does not open the site. Results:
+   * `not_logged_in` (recorded: state `needs_login`), `cookie_present` (recorded as `unverified`, a `ready` row is kept),
+   * `unsupported` (the site has no quick check; it is not asked again this run), `not_connected`, `error`; `unknown`
+   * is reserved. Never throws; an unknown profile id is `error` and runs nothing. No account name or identity is
+   * returned or stored. Meant for Web Search Pro; the agent has no action for it.
+   */
+  loginProbe(input: { profile: string; platform: string; signal?: AbortSignal }): Promise<LoginProbeResult> { return this.login.probe(input) }
+
+  /**
+   * Where to log in or register for a platform, whether the settings card can open the login page, which profile to
+   * use, and whether the user muted suggestions for it. Synchronous. The built-in addresses are common ones, not
+   * checked one by one; the `loginPages` setting overrides them.
+   */
+  loginHelp(input: { profile?: string; platform: string; loginUrl?: string; domains?: string[] }): LoginHelp { return this.login.help(input) }
+
+  /**
+   * What a login file (AuthProfile) allows, without secrets: its id, `allowedDomains`, and whether it has a state file path.
+   * Never returns cookies, file contents or the path. Synchronous; undefined for an unknown id.
+   */
+  authProfileView(id: string): { id: string; allowedDomains: string[]; hasStorageState: boolean } | undefined {
+    const profile = typeof id === 'string' ? this.liveAuthProfile(id) : undefined
+    if (!profile) return undefined
+    return { id, allowedDomains: [...profile.allowedDomains ?? []], hasStorageState: typeof profile.storageStatePath === 'string' && profile.storageStatePath.trim() !== '' }
+  }
+
+  /** The card's "open login page" button, under {@link CARD_OPEN_LOGIN}: no agent action and no named method. That keeps it out of the model's reach; it does not stop another plugin of this process that goes looking for it. */
+  [CARD_OPEN_LOGIN](input: { profile: string; platform: string }): Promise<LoginOpenResult> { return this.login.openLogin(input) }
 
   opencliDoctor(signal?: AbortSignal): Promise<CliResult> {
     return this.opencli(['doctor'], { timeoutMs: 30_000, signal })
   }
 
+  /** Every adapter OpenCLI lists, once: 1.8 as one array, 2.x page by page (25 is the default page, 100 the most). A failing or malformed page is an error, never a short catalog. */
+  private async loadOpencliCatalog(version: string | undefined, life: Lease): Promise<OpencliCatalogItem[]> {
+    const list = async (args: string[]) => {
+      const result = await this.opencliLocal(['list', '-f', 'json', ...args], { timeoutMs: 60_000, signal: life.signal })
+      life.check()
+      return result
+    }
+    if ((opencliMajor(version) ?? 1) < 2) {
+      const result = await list([])
+      if (result.code !== 0 || result.timedOut) throw new Error('OpenCLI catalog failed: ' + (result.stderr || result.stdout).slice(0, 500))
+      const items = parseOpencliCatalog(result.stdout)
+      this.opencliNeedsHelp = new Set()
+      return items
+    }
+    const PAGE = 100
+    const MAX_PAGES = 60
+    const items: OpencliCatalogItem[] = []
+    let offset = 0
+    let total: number | undefined
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const result = await list(['--limit', String(PAGE), '--offset', String(offset)])
+      if (result.timedOut) throw new Error(`OpenCLI catalog failed: page at offset ${offset} timed out`)
+      if (result.code !== 0) {
+        const failure = parseOpencliFailure(result.stdout)
+        throw new Error('OpenCLI catalog failed: ' + (failure ? describeOpencliError(failure) : (result.stderr || result.stdout).slice(0, 500)))
+      }
+      const parsed = parseOpencliCatalogPage(result.stdout)
+      items.push(...parsed.items)
+      total = parsed.total ?? total
+      if (parsed.nextOffset === undefined) {
+        if (total !== undefined && items.length < total) throw new Error(`OpenCLI catalog ended early: ${items.length} of ${total} commands`)
+        this.opencliNeedsHelp = new Set(items.map(item => item.command))
+        return items.slice(0, 10_000)
+      }
+      if (parsed.nextOffset <= offset || parsed.items.length === 0) throw new Error(`OpenCLI catalog paging did not advance at offset ${offset}`)
+      offset = parsed.nextOffset
+    }
+    throw new Error(`OpenCLI catalog has more than ${MAX_PAGES * PAGE} commands; stopped`)
+  }
+
+  /** Arguments, domain and example of one command from `<site> <name> --help -f json` (same fields in 1.8 and 2.x). A failure leaves the item as it is. */
+  private async fillOpencliHelp(item: OpencliCatalogItem, signal?: AbortSignal): Promise<OpencliCatalogItem> {
+    let help = this.opencliHelpCache.get(item.command)
+    if (!help) {
+      try {
+        const words = [item.site, ...item.name.split(/\s+/)].filter(Boolean)
+        const result = await this.opencliLocal([...words, '--help', '-f', 'json'], { timeoutMs: 20_000, signal })
+        const parsed = result.code === 0 && !result.timedOut ? parseOpencliHelp(result.stdout) : undefined
+        if (parsed) { help = parsed; this.opencliHelpCache.set(item.command, parsed) }
+      } catch { /* this item stays without arguments */ }
+    }
+    return help ? { ...item, args: help.args, ...help.domain ? { domain: help.domain } : {}, ...help.example ? { example: help.example } : {} } : item
+  }
+
   async opencliCatalog(filter: OpencliCatalogFilter = {}, signal?: AbortSignal): Promise<OpencliCatalogItem[]> {
     if (!this.config.opencliEnabled) throw new Error('dsh-browser: OpenCLI is disabled')
+    const support = opencliSupport()
+    if (support.state === 'unsupported') throw new Error('dsh-browser: ' + support.message)
+    // Each caller stops its own waiting when it is cancelled or the service closes.
+    const call = new Lease(this.life, signal)
+    call.check()
     if (!this.opencliCatalogCache) {
-      const result = await this.opencli(['list', '-f', 'json'], { timeoutMs: 60_000, signal })
-      if (result.code !== 0 || result.timedOut) throw new Error('OpenCLI catalog failed: ' + (result.stderr || result.stdout).slice(0, 500))
-      this.opencliCatalogCache = parseOpencliCatalog(result.stdout)
+      // One load is shared by every caller, so no caller's signal may end it; only the service closing does.
+      let loading = this.opencliCatalogLoading
+      if (!loading) {
+        const own = this.loadOpencliCatalog(support.state === 'ok' ? support.version : undefined, this.life)
+          .then(items => (this.opencliCatalogCache = items))
+          .finally(() => { if (this.opencliCatalogLoading === own) this.opencliCatalogLoading = undefined })
+        own.catch(() => {})
+        loading = this.opencliCatalogLoading = own
+      }
+      await call.race(loading).catch((error: unknown) => {
+        throw signal?.aborted ? new Error('dsh-browser: aborted while waiting for the OpenCLI catalog') : error
+      })
     }
-    return filterOpencliCatalog(this.opencliCatalogCache, filter)
+    const found = filterOpencliCatalog(this.opencliCatalogCache ?? [], filter)
+    // 2.x rows carry no arguments and the model needs them: for a short answer they come from the command's own help, three at a time.
+    if (found.length === 0 || found.length > 10 || !found.some(item => this.opencliNeedsHelp.has(item.command))) return found
+    const filled: OpencliCatalogItem[] = []
+    for (let start = 0; start < found.length; start += 3) {
+      call.check()
+      filled.push(...await Promise.all(found.slice(start, start + 3).map(item => this.opencliNeedsHelp.has(item.command) ? this.fillOpencliHelp(item, call.signal) : item)))
+    }
+    call.check()
+    return filled
   }
 
   async crawl(startUrls: readonly string[], opts: { maxPages?: number; maxDepth?: number; sameOrigin?: boolean; maxCharsPerPage?: number; signal?: AbortSignal } = {}): Promise<CrawlResult> {
@@ -1466,6 +1854,7 @@ export class BrowserService {
         }, timeoutMs)
       })
       const executed = await Promise.race([executeUserscript(page, source, 100_000, opts.inputs), timeout])
+      await this.finishAnswer(session.context, page, signal)
       return {
         url: page.url(),
         name: validation.metadata.name,
@@ -1561,7 +1950,8 @@ export class BrowserService {
 
   /** Navigate a session's page and let it settle, rule steps included. `landed` runs before any rule does. */
   private async load(page: any, url: string, state: SessionState, lease: Lease, opts: { waitMs?: number; signal?: AbortSignal; landed?: () => void } = {}): Promise<void> {
-    await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: 30_000 }, lease, opts.signal)
+    const { answer } = this.held.get(state.context) ?? {}
+    await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: 30_000 }, { check: () => lease.check(), signal: lease.signal, ...answer ? { answer } : {} }, opts.signal)
     lease.check()
     opts.landed?.()
     await page.waitForLoadState('networkidle', { timeout: 8_000 }).catch(() => {})
@@ -2252,10 +2642,11 @@ export class BrowserService {
     try {
       const response: any = await this.usageGovernor.run(url, () => { check(); return context.request.get(url, { timeout: timeoutMs, failOnStatusCode: false }) }, signal)
       const status = Number(response.status?.() ?? 0)
-      if (status >= 200 && status < 400) this.usageGovernor.noteResponse(url, status)
+      const landed = httpAddress(response.url?.())
+      if (status >= 200 && status < 400) this.usageGovernor.noteLanding(url, landed, status)
       else if ([429, 502, 503, 504].includes(status)) {
         const retryAfter = String(response.headers?.()?.['retry-after'] ?? '')
-        this.usageGovernor.noteResponse(url, status, /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : undefined)
+        this.usageGovernor.noteLanding(url, landed, status, /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : undefined)
       }
       if (!response.ok()) throw new Error(`the server answered HTTP ${status}`)
       const finalUrl = String(response.url?.() ?? url)
@@ -2432,8 +2823,12 @@ export class BrowserService {
       state.context.on('page', (opened: any) => { if (state.context) this.trackPage(state, opened) })
       state.page = await state.context.newPage()
       this.trackPage(state, state.page)
-      await this.startRecipe(state.page, state, lease, opts)
-      return await this.runRecipeOn(state.page, state, lease, steps, opts)
+      const { context, page } = state
+      await this.startRecipe(page, state, lease, opts)
+      const result = await this.runRecipeOn(page, state, lease, steps, opts)
+      // A recipe that failed or was cancelled comes back as a value too.
+      if (result.executionStatus === 'completed') await this.finishAnswer(context, page, opts.signal)
+      return result
     } finally {
       await this.releasePage(state).catch(() => {})
     }
@@ -2528,7 +2923,8 @@ export class BrowserService {
         chromiumInstalled = fs.existsSync(chromiumExecutablePath)
       }
     } catch { chromiumInstalled = false }
-    const opencli = opencliLocation()
+    const support = opencliSupport()
+    const opencli = support.state === 'missing' ? undefined : support.location
     const opencliInstalled = opencli !== undefined
     const resolvedOpencliEntryPath = opencli ? path.resolve(opencli.entry) : undefined
     const runtimeWarnings = this.config.browserRuntime === 'patchright'
@@ -2545,7 +2941,9 @@ export class BrowserService {
       runtimeWarnings.push(`Expected Chromium executable is missing: ${chromiumExecutablePath ?? '(unknown)'}. ${this.launchFailure(plan)}`)
     }
     // OpenCLI is optional (it is not a dependency of this package), so its absence is reported as a hint, not a warning.
-    runtimeWarnings.push(...this.config.configWarnings)
+    // A version this plugin does not support is a warning: it is installed and enabled, and every opencli.* action refuses it.
+    if (this.config.opencliEnabled && support.state === 'unsupported') runtimeWarnings.push(support.message)
+    runtimeWarnings.push(...this.configWarnings())
     this.refreshPolicy()
     if (this.policyStore.warning) runtimeWarnings.push(this.policyStore.warning)
     return {
@@ -2558,6 +2956,8 @@ export class BrowserService {
       opencliInstalled,
       ...resolvedOpencliEntryPath ? { opencliEntryPath: resolvedOpencliEntryPath } : {},
       ...opencli ? { opencliSource: opencli.source } : {},
+      ...support.state !== 'missing' && support.version ? { opencliVersion: support.version } : {},
+      ...support.state === 'unsupported' ? { opencliUnsupported: support.message } : {},
       ...this.config.opencliEnabled && !opencliInstalled ? { opencliInstallHint: opencliMissingMessage() } : {},
       automationMode: this.config.automationMode,
       exposedTools: configuredBrowserTools(this.config.automationMode, this.config.automationAssets, this.config.enabled, this.config.toolSurface),
@@ -2618,6 +3018,7 @@ export class BrowserService {
     this.life.end(this.closedError())
     let failure: unknown
     const failed = (error: unknown) => { failure ??= error }
+    const login = this.login.close()
     try {
       const states = [...this.sessions.values()]
       this.sessions.clear()
@@ -2635,6 +3036,9 @@ export class BrowserService {
       }
       this.saves.clear()
       this.ledgers.clear()
+      // A turn that was never given back (a save that hangs) has no say any more: what it might write has been called off.
+      this.stateTurns = new StateQueue()
+      await login
       const b = this.browser
       this.browser = undefined
       this.launching = undefined

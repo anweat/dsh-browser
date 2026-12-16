@@ -96,7 +96,7 @@ test('every public config field has exactly one entry in the card: a control, or
     // Nothing on the card points at a field the schema does not have (the properties text is a mirror, not a field).
     for (const id of controls.filter(id => id !== 'properties')) assert.ok(publicFields.includes(id), `control ${id} is not a config field`)
     for (const id of notes) assert.ok(publicFields.includes(id), `note ${id} is not a config field`)
-    for (const field of ['enabled', 'automationMode', 'toolSurface', 'opencliEnabled', 'browserRuntime', 'channel', 'headless', 'maxSessions', 'args', 'viewportMode', 'viewportWidth', 'viewportHeight', 'userAgent', 'locale', 'timezoneId', 'proxyServer', 'proxyBypass', 'downloadDir', 'downloadMaxBytes', 'usagePolicy', 'automationAssets', 'authProfiles', 'defaultAuthProfile', 'allowPrivateHosts', 'storageStatePath', 'prompts']) assert.ok(controls.includes(field), `${field} is a control`)
+    for (const field of ['enabled', 'automationMode', 'toolSurface', 'opencliEnabled', 'browserRuntime', 'channel', 'headless', 'maxSessions', 'args', 'viewportMode', 'viewportWidth', 'viewportHeight', 'userAgent', 'locale', 'timezoneId', 'proxyServer', 'proxyBypass', 'downloadDir', 'downloadMaxBytes', 'usagePolicy', 'automationAssets', 'authProfiles', 'defaultAuthProfile', 'loginProfiles', 'defaultLoginProfile', 'loginStrategies', 'loginScope', 'siteRates', 'warmTabs', 'loginPages', 'loginSuggestions', 'allowPrivateHosts', 'storageStatePath', 'prompts']) assert.ok(controls.includes(field), `${field} is a control`)
     for (const field of ['rulePacks', 'evaluateGrants', 'autoReview']) {
       assert.ok(notes.includes(field), `${field} has a note`)
       assert.ok(!controls.includes(field), `${field} cannot be edited on the card`)
@@ -274,7 +274,7 @@ test('the status summary says when no browser can launch (a warning), when a sys
   assert.match(system, /data-dsb-warnings-count="0"/)
   assert.match(system, />Browser: system Chrome \/ Edge</)
 
-  const noOpencli = renderCard!({ fieldTexts: { opencliEnabled: 'true' }, runtime: { ...found, opencli: { enabled: true, installed: false, hint: 'OpenCLI is not installed (it is optional). Install it with `npm i -g @jackwener/opencli`' } } }).html
+  const noOpencli = renderCard!({ fieldTexts: { opencliEnabled: 'true' }, runtime: { ...found, opencli: { enabled: true, installed: false, hint: 'OpenCLI is not installed (it is optional). Install it with `npm i -g @jackwener/opencli@2`' } } }).html
   assert.match(noOpencli, /data-dsb-warnings-count="0"/)
   assert.match(noOpencli, />OpenCLI not installed</)
   // Switched off in the settings: the badge says off, not "not installed".
@@ -300,4 +300,184 @@ test('a long asset call shows a progress bar that names what runs and for how lo
   assert.match(renderCard!({ assets: { busy: true, activity: { kind: 'update', startedAt: Date.now() - 2_000 } } }).html, /data-dsb-progress="update"/)
   assert.doesNotMatch(renderCard!({ selected: draft, assets: { busy: true, activity: { kind: 'save', startedAt: Date.now() } } }).html, /data-dsb-progress=/)
   assert.doesNotMatch(renderCard!({ selected: draft, assets: { busy: false, activity: { kind: 'save', startedAt: Date.now() - 5_000 } } }).html, /data-dsb-progress=/)
+})
+
+test('the OpenCLI login-profile group: chips, connection, check buttons that lock while running, the answer, and nothing when the plugin cannot answer', (t) => {
+  if (skip) return t.skip(skip)
+  const now = new Date().toISOString()
+  const loginView = {
+    defaultProfile: 'work',
+    profiles: [
+      { id: 'work', label: 'Work', opencliProfile: 'work', platforms: ['zhihu', 'weibo', 'bilibili'], default: true, connected: 'yes', contextId: 'c1', status: [
+        { platform: 'zhihu', action: 'search', state: 'ready', evidence: 'observed', at: now, lastOkAt: now },
+        { platform: 'weibo', action: 'search', state: 'needs_login', evidence: 'checked', at: new Date(Date.now() - 3 * 3600_000).toISOString() },
+      ] },
+      { id: 'home', label: 'Home', platforms: [], default: false, connected: 'unknown', status: [] },
+    ],
+  }
+  const check = (html: string, platform: string) => html.match(new RegExp(`data-dsb-login-platform="work\\.${platform}"[\\s\\S]*?<button[^>]*data-dsb-action="login-check"[^>]*>`))?.[0] ?? ''
+  const disabled = (html: string, platform: string) => /\sdisabled(=|\s|>)/.test(check(html, platform).match(/<button[^>]*>$/)?.[0] ?? '')
+  const words = { en: { ready: 'ready', needs: 'needs login', none: 'not checked', yes: 'connected', no: 'connection unknown', off: 'OpenCLI off', check: 'Check', checking: 'Checking…' }, zh: { ready: '可用', needs: '需要登录', none: '未检查', yes: '已连接', no: '连接未知', off: 'OpenCLI 已关', check: '检查', checking: '检查中…' } }
+  for (const locale of ['en', 'zh'] as const) {
+    const w = words[locale]
+    const { html, missingKeys } = renderCard!({ locale, loginView, values: { opencliEnabled: true }, loginChecking: { 'work|weibo': true }, loginAnswers: { 'work|zhihu': { ok: true, state: 'ready', message: 'Logged in on zhihu in "Work".' } } })
+    assert.deepEqual(missingKeys, [])
+    const zhihu = html.match(/data-dsb-login-platform="work\.zhihu"[\s\S]*?<\/button>/)![0]
+    assert.ok(zhihu.includes(w.ready) && zhihu.includes('Logged in on zhihu') && zhihu.includes(w.check), 'a ready chip, its answer and a check button')
+    const weibo = html.match(/data-dsb-login-platform="work\.weibo"[\s\S]*?<\/button>/)![0]
+    assert.ok(weibo.includes(w.needs) && weibo.includes(w.checking) && weibo.includes(locale === 'zh' ? '小时前' : 'h ago'), 'needs login, checked 3 hours ago, check running')
+    assert.ok(html.match(/data-dsb-login-platform="work\.bilibili"[\s\S]*?<\/button>/)![0].includes(w.none), 'a platform with no row is "not checked"')
+    assert.equal(disabled(html, 'weibo'), true, 'the running check is locked')
+    assert.equal(disabled(html, 'zhihu'), false)
+    assert.ok(html.includes('data-dsb-login-status-profile="work"') && html.includes('data-dsb-login-status-profile="home"'))
+    assert.ok(html.includes(w.yes) && html.includes(w.no), 'the connection is shown')
+    const off = renderCard!({ locale, loginView, values: { opencliEnabled: false } })
+    const head = off.html.match(/data-dsb-login-status-profile="work"><div class="dsb-sub-head"[^]*?<\/div>/)?.[0] ?? ''
+    assert.ok(head.includes(w.off) && !head.includes(w.yes), 'with OpenCLI off the connection reads as off')
+    assert.equal((html.match(/data-dsb-action="login-check"/g) ?? []).length, 3, 'one check button per listed platform')
+    // Without an answer from the plugin there is no status and no check button.
+    const none = renderCard!({ locale })
+    assert.equal(none.html.includes('data-dsb-action="login-check"'), false)
+    assert.deepEqual(none.missingKeys, [])
+    assert.ok(none.html.includes(locale === 'zh' ? '读不到状态' : 'could not be read'))
+    // The staged profile list and the default pick are controls of their own fields.
+    const staged = renderCard!({ locale, values: { loginProfiles: { work: { label: 'Work', platforms: ['zhihu'] } }, defaultLoginProfile: 'work' } })
+    assert.ok(staged.html.includes('data-dsb-login-profiles') && staged.html.includes('data-dsb-item="work"'))
+    assert.deepEqual(fieldsRendered(staged.html).controls.filter(id => id.startsWith('default') || id === 'loginProfiles').sort(), ['defaultAuthProfile', 'defaultLoginProfile', 'loginProfiles'])
+  }
+})
+
+test('the login status shows login files (auth: records) under the file name, one line per platform', (t) => {
+  if (skip) return t.skip(skip)
+  const now = new Date().toISOString()
+  const loginView = {
+    profiles: [],
+    authLogins: [{ id: 'wiki', platforms: ['jira', 'wiki'], status: [
+      { platform: 'jira', action: 'search', state: 'needs_login', evidence: 'observed', at: now },
+      { platform: 'wiki', action: 'search', state: 'ready', evidence: 'observed', at: new Date(Date.now() - 60_000).toISOString() },
+      { platform: 'wiki', action: 'read', state: 'blocked', evidence: 'observed', at: now },
+    ] }],
+  }
+  for (const locale of ['en', 'zh'] as const) {
+    const { html, missingKeys } = renderCard!({ locale, loginView })
+    assert.deepEqual(missingKeys, [])
+    assert.ok(html.includes('data-dsb-login-status-auth="wiki"'))
+    const jira = html.match(/data-dsb-login-platform="auth:wiki\.jira"[\s\S]*?<\/div><\/div>/)![0]
+    assert.ok(jira.includes(locale === 'zh' ? '需要登录' : 'needs login'))
+    const wiki = html.match(/data-dsb-login-platform="auth:wiki\.wiki"[\s\S]*?<\/div><\/div>/)![0]
+    assert.ok(wiki.includes(locale === 'zh' ? '被拦' : 'blocked'), 'the newer of the search and read rows')
+    assert.equal((html.match(/data-dsb-login-platform="auth:wiki\./g) ?? []).length, 2, 'one line per platform')
+    assert.equal(html.includes(locale === 'zh' ? '保存 profile 后在这里显示状态' : 'Save a profile to see its status here'), false)
+  }
+})
+
+test('the OpenCLI login routing rows: strategies, the scope line, site rates and warm tabs, in both locales, and each is one control', (t) => {
+  if (skip) return t.skip(skip)
+  const values = {
+    loginProfiles: { work: { label: 'Work', platforms: ['zhihu'] }, home: { label: 'Home', platforms: [] } },
+    loginStrategies: { zhihu: { mode: 'failover', profiles: ['work', 'home'] }, weibo: { mode: 'fixed', profiles: ['home'] } },
+    loginScope: ['work'], siteRates: { zhihu: { minIntervalMs: 3000, maxIntervalMs: 6000 }, bilibili: { minIntervalMs: 0, maxIntervalMs: 0 } }, warmTabs: { enabled: false, idleSeconds: 90 },
+  }
+  const words = { en: { scope: 'Your scope: work', none: 'Not limited', failover: 'Failover', fixed: 'Fixed', rate: '3000–6000 ms', off: 'no spacing' }, zh: { scope: '你设的范围：work', none: '不限定', failover: '按序切换', fixed: '固定', rate: '3000–6000 毫秒', off: '不限速' } }
+  for (const locale of ['en', 'zh'] as const) {
+    const w = words[locale]
+    const { html, missingKeys } = renderCard!({ locale, values })
+    assert.deepEqual(missingKeys, [])
+    assert.ok(html.includes(w.scope), 'the effective scope line')
+    assert.ok(html.match(/data-dsb-item="zhihu"[\s\S]*?<\/div><\/div>/)![0].includes(w.failover) && html.includes('1. work') && html.includes('2. home'))
+    assert.ok(html.match(/data-dsb-item="weibo"[\s\S]*?<\/div><\/div>/)![0].includes(w.fixed))
+    assert.ok(html.includes(w.rate) && html.includes(w.off), 'a rate and a platform with spacing off')
+    assert.ok(html.includes('data-dsb-site-rates') && html.includes('data-dsb-login-strategies'))
+    assert.ok(/id="dsb-warm-idle"[^>]*value="90"/.test(html) || html.includes('value="90"'), 'the idle seconds')
+    const { controls } = fieldsRendered(html)
+    for (const field of ['loginStrategies', 'loginScope', 'siteRates', 'warmTabs']) assert.equal(controls.filter(id => id === field).length, 1, `${field} is one control`)
+    // Without a scope the line says it is not limited.
+    const bare = renderCard!({ locale, values: { ...values, loginScope: undefined } })
+    assert.ok(bare.html.includes(w.none) && !bare.html.includes(w.scope))
+    assert.deepEqual(renderCard!({ locale }).missingKeys, [])
+  }
+})
+
+test('the status list shows a strategy platform after the listed ones, marked as strategy', (t) => {
+  if (skip) return t.skip(skip)
+  const at = new Date().toISOString()
+  const loginView = { profiles: [{ id: 'wsp', label: 'Wsp', platforms: ['weibo'], strategyPlatforms: ['zhihu'], default: false, connected: 'yes', status: [{ platform: 'zhihu', action: 'search', state: 'needs_login', evidence: 'observed', at }] }] }
+  for (const [locale, mark, word] of [['en', 'strategy', 'needs login'], ['zh', '策略', '需要登录']] as const) {
+    const { html, missingKeys } = renderCard!({ locale, loginView })
+    assert.deepEqual(missingKeys, [])
+    const weibo = html.indexOf('data-dsb-login-platform="wsp.weibo"'), zhihu = html.indexOf('data-dsb-login-platform="wsp.zhihu"')
+    assert.ok(weibo > 0 && zhihu > weibo, 'after the listed platform')
+    const line = html.slice(zhihu, html.indexOf('</button>', zhihu))
+    assert.ok(line.includes(mark) && line.includes(word))
+    assert.equal(html.slice(weibo, zhihu).includes(`>${mark}<`), false, 'a listed platform is not marked')
+  }
+})
+
+test('the login platform lines: an open-login button where the card can open the page, the address as text where it cannot (OpenCLI off or no known address), the waiting line, the mute switch, the quick-check source; both locales', (t) => {
+  if (skip) return t.skip(skip)
+  const at = new Date(Date.now() - 5 * 60_000).toISOString()
+  const loginView = { profiles: [{
+    id: 'work', label: 'Work', opencliProfile: 'work', platforms: ['zhihu', 'tieba', 'weibo'], default: true, connected: 'yes',
+    status: [{ platform: 'weibo', action: 'search', state: 'unverified', evidence: 'probed', at, probedAt: at }],
+    help: {
+      zhihu: { loginUrl: 'https://www.zhihu.com/signin', registerUrl: 'https://www.zhihu.com/signup', canOpenLogin: true, muted: false },
+      tieba: { loginUrl: 'https://passport.baidu.com/v2/?login', registerUrl: 'https://passport.baidu.com/v2/?reg', canOpenLogin: false, muted: false },
+      weibo: { canOpenLogin: false, muted: false },
+    },
+  }] }
+  const line = (html: string, platform: string) => { const start = html.indexOf(`data-dsb-login-platform="work.${platform}"`); return html.slice(start, html.indexOf('data-dsb-login-platform', start + 10) > 0 ? html.indexOf('data-dsb-login-platform', start + 10) : start + 4000) }
+  const words = { en: { open: 'Open login page', opening: 'Waiting for you', waiting: 'Log in in the Chrome profile &quot;Work&quot;', probed: 'quick check', login: 'Login page', register: 'Register page', none: 'No known login address', mute: 'Do not suggest' }, zh: { open: '打开登录页', opening: '等你登录中', waiting: '在 Chrome profile「Work」里登录，最多等 5 分钟', probed: '快速检查', login: '登录页', register: '注册页', none: '没有已知的登录页地址', mute: '不再提示' } }
+  for (const locale of ['en', 'zh'] as const) {
+    const w = words[locale]
+    const { html, missingKeys } = renderCard!({ locale, loginView, values: { loginSuggestions: { muted: ['weibo'] }, loginPages: { zhihu: { loginUrl: 'https://mine.example/login' } } } })
+    assert.deepEqual(missingKeys, [], `every word exists in ${locale}`)
+    const zhihu = line(html, 'zhihu'), tieba = line(html, 'tieba'), weibo = line(html, 'weibo')
+    assert.ok(/data-dsb-action="login-open"[^>]*>[^<]*/.test(zhihu) && zhihu.includes(w.open), 'zhihu has the button')
+    assert.equal(zhihu.includes('data-dsb-login-address'), false, 'no address text where the button works')
+    assert.equal(tieba.includes('data-dsb-action="login-open"'), false, 'canOpenLogin false: no button')
+    assert.ok(tieba.includes('data-dsb-login-url') && tieba.includes('https://passport.baidu.com/v2/?login') && tieba.includes(w.login), 'the address is shown as text')
+    assert.ok(tieba.includes('data-dsb-register-url') && tieba.includes(w.register))
+    assert.ok(weibo.includes(w.none), 'no known address says so')
+    assert.ok(weibo.includes(w.probed), 'evidence probed reads as quick check')
+    assert.equal(zhihu.includes('quick check') || zhihu.includes('快速检查'), false)
+    const mute = (text: string) => text.match(new RegExp(`<input[^>]*role="switch"[^>]*aria-label="${w.mute}"[^>]*>`))?.[0] ?? ''
+    assert.ok(mute(zhihu) !== '' && mute(weibo) !== '', 'every platform has the mute switch')
+    assert.equal(/\bchecked(=|\s|>)/.test(mute(zhihu)), false, 'zhihu is not muted')
+    assert.equal(/\bchecked(=|\s|>)/.test(mute(weibo)), true, 'weibo is muted (the staged setting)')
+    // Rows of the two new settings, one control each.
+    const { controls } = fieldsRendered(html)
+    for (const field of ['loginPages', 'loginSuggestions']) assert.equal(controls.filter(id => id === field).length, 1, `${field} is one control`)
+    assert.ok(html.includes('data-dsb-login-pages') && html.includes('https://mine.example/login'))
+    // While a login is awaited: the waiting line, the running label, and every other open button of that profile is locked.
+    const waiting = renderCard!({ locale, loginView, loginOpening: { 'work|zhihu': true } })
+    const busyZhihu = line(waiting.html, 'zhihu')
+    assert.ok(busyZhihu.includes('data-dsb-login-waiting') && busyZhihu.includes(w.waiting) && busyZhihu.includes(w.opening))
+    assert.equal(line(waiting.html, 'weibo').includes('data-dsb-login-waiting'), false)
+    // The answer of a finished attempt.
+    const answered = renderCard!({ locale, loginView, loginOpenAnswers: { 'work|zhihu': { ok: false, result: 'timeout', message: 'TIMED-OUT-TEXT' } } })
+    assert.ok(line(answered.html, 'zhihu').includes('TIMED-OUT-TEXT'))
+    assert.equal(line(answered.html, 'zhihu').includes('data-dsb-login-opened'), false)
+    // A page opened for a site with no quick check: the same line, marked, saying what to do next.
+    const opened = renderCard!({ locale, loginView, loginOpenAnswers: { 'work|zhihu': { ok: true, result: 'opened', message: 'OPENED-TEXT' } } })
+    assert.ok(line(opened.html, 'zhihu').includes('OPENED-TEXT') && line(opened.html, 'zhihu').includes('data-dsb-login-opened'))
+  }
+  // An older plugin sends no help: no button, no address, nothing breaks.
+  const old = renderCard!({ locale: 'en', loginView: { profiles: [{ id: 'work', label: 'Work', platforms: ['zhihu'], default: true, connected: 'yes', status: [] }] } })
+  assert.equal(old.html.includes('data-dsb-action="login-open"'), false)
+  assert.deepEqual(old.missingKeys, [])
+})
+
+test('login status client: only a reply of the right shape is used', async () => {
+  const { isLoginView, isCheckAnswer, isOpenAnswer } = await import('../src/client/login-status-client.ts')
+  assert.equal(isOpenAnswer({ ok: false, message: 'x', loginUrl: 'https://a' }), true)
+  assert.equal(isOpenAnswer({}), false)
+  assert.equal(isOpenAnswer({ ok: true }), false)
+  assert.equal(isLoginView({}), false, 'a bridge that answers {} to every endpoint')
+  assert.equal(isLoginView(null), false)
+  assert.equal(isLoginView({ profiles: [{ id: 'a' }] }), false)
+  assert.equal(isLoginView({ profiles: [] }), true)
+  assert.equal(isLoginView({ profiles: [{ id: 'a', platforms: [], status: [], connected: 'maybe' }] }), false)
+  assert.equal(isLoginView({ profiles: [{ id: 'a', platforms: ['x'], status: [], connected: 'no' }] }), true)
+  assert.equal(isCheckAnswer({ ok: true, message: 'x' }), true)
+  assert.equal(isCheckAnswer({}), false)
 })

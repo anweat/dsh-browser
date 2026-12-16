@@ -3,6 +3,10 @@ import type { Context } from './context-types.ts';
 import { type BrowserCardState } from './form.ts';
 import type { PromptExtraKind, PromptExtraValue, PromptTextFieldId } from './prompts-form.ts';
 import type { AuthProfileEntry } from './auth-profiles-form.ts';
+import type { LoginProfileEntry } from './login-profiles-form.ts';
+import type { PageEntry } from './login-help-form.ts';
+import type { RateEntry, StrategyEntry, WarmEntry } from './login-routing-form.ts';
+import { type LoginStatusState } from './login-status-client.ts';
 import type { PolicyFieldName } from './policy-fields.ts';
 import { type PromptsStatusState } from './prompts-status-client.ts';
 import { type PolicyStatusState } from './policy-status-client.ts';
@@ -35,6 +39,26 @@ export type BrowserSettingsCardProps = PropsLocale<typeof NS> & {
     /** The login-profile list: add or replace one profile, or remove one, in the staged configuration. */
     saveAuthProfile: (id: string, entry: AuthProfileEntry) => void;
     removeAuthProfile: (id: string) => void;
+    /** The OpenCLI login-profile list: add or replace one profile, or remove one, in the staged configuration. */
+    saveLoginProfile: (id: string, entry: LoginProfileEntry) => void;
+    removeLoginProfile: (id: string) => void;
+    /** OpenCLI login routing (staged like the rest): a platform's strategy, the user's scope, a platform's site rate, the warm-tab setting. */
+    saveLoginStrategy: (platform: string, entry: StrategyEntry) => void;
+    removeLoginStrategy: (platform: string) => void;
+    setLoginScope: (ids: string[]) => void;
+    saveSiteRate: (platform: string, entry: RateEntry) => void;
+    removeSiteRate: (platform: string) => void;
+    setWarmTabs: (entry: WarmEntry) => void;
+    /** Login help (staged like the rest): a platform's login and register addresses, and the platforms muted from login suggestions. */
+    saveLoginPage: (platform: string, entry: PageEntry) => void;
+    removeLoginPage: (platform: string) => void;
+    setLoginMuted: (platforms: string[]) => void;
+    /** What the plugin has seen of each login profile (connection, states), and the user's own check of one platform. */
+    useLoginStatus: <R>(selector: (snapshot: LoginStatusState) => R) => R;
+    refreshLoginStatus: () => void;
+    checkLogin: (profile: string, platform: string) => Promise<void>;
+    /** The "open login page" button: opens the platform's login page in that Chrome profile and waits for the person to log in (up to 5 minutes). */
+    openLogin: (profile: string, platform: string) => Promise<void>;
     usePromptsStatus: <R>(selector: (snapshot: PromptsStatusState) => R) => R;
     refreshPromptsStatus: () => void;
     exportPromptDefaults: () => Promise<void>;

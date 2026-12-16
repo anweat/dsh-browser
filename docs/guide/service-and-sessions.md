@@ -18,7 +18,11 @@ export function apply(ctx: Context) {
 }
 ```
 
-服务接口（结构性，无需共享类型包）见 `src/browser-service.ts` 里的 `BrowserService`；`render`、`snapshot`、`searchResults`、`opencli`、`close` 供其他插件调用，签名相对 0.1.x 没有变化。
+服务接口（结构性，无需共享类型包）见 `src/browser-service.ts` 里的 `BrowserService`；`render`、`snapshot`、`searchResults`、`opencli`、`close` 供其他插件调用，签名相对 0.1.x 没有变化；`searchPage` 是 `searchResults` 的带状态版本（见 [平台搜索页的结论](login-and-opencli.md#平台搜索页的结论searchpage)），类型 `SearchPageState` / `SearchPageResult` 从包入口导出。可选的 OpenCLI 登录 profile 另有 `loginProfiles()`、`loginProfileFor({ platform })`、`reportLoginOutcome(...)` 三个方法，以及 `loginPlan`、`siteTurn`、`loginProbe`、`loginHelp` 和给登录文件用的 `authProfileView`（类型 `LoginProfilesView`、`LoginPlan` 等同样导出），见 [OpenCLI 登录 profile](login-and-opencli.md#opencli-登录-profile)。
+
+`render`、`snapshot` 和 `searchPage` 的返回值有一个可选字段 `finalUrl`：读取内容时页面所在的位置，包含 HTTP 跳转和页面脚本跳转的结果。三处写法相同，**只有协议、主机、端口和路径**，账号密码、查询参数和 `#` 片段都去掉，因为里面可能有一次性 token。它用来判断页面停在哪个站点、哪一页，**不能用来重新打开页面**：要再打开，请用你自己传入的网址。取不到时（页面已关闭、停在 `about:blank` 或浏览器的错误页）没有这个字段，也不报错。standalone 入口的 `service` 一样。`finalUrl` 只告诉调用方页面停在哪里，不拦截任何地址。
+
+`status`（`searchPage`，以及 `pacedBy: 'caller'` 生效时的 `render`）是结束这次导航的那个应答的状态码。发生过 HTTP 跳转时，它属于跳到的那个主机，不一定是你请求的主机；页面之后又用脚本跳走（`finalUrl` 会反映出来）时，它不变。用量限流器也按这个主机记 429 / 5xx：冷却的是给出这个应答的主机，只负责跳转的主机不受影响。
 
 ## 跨 session 隔离
 
@@ -46,7 +50,7 @@ cookie 与 storage，跨 session 串号正是要防的事。
 | `inspect.policy` / `runtime.*_policy` / `runtime.set_auth_profile` | 策略覆盖层是全局的（所有 session 共用一份生效策略），不属于任何 session；审计里的 session id 只对产生它的 session 可见，别的 session 看到 `another session` |
 | `target.download` / `inspect.downloads` | 下载走调用方 session 的 context 与登录态；下载记录只在该 session 的内存里，互不可见 |
 | `runtime.status` 的 `activeUrl` | 仅报告调用方 session 的页面 |
-| `render` / `snapshot` / `searchResults` / `crawl` / OpenCLI | 每次调用自建临时 context，本就无共享状态 |
+| `render` / `snapshot` / `searchResults` / `searchPage` / `crawl` / OpenCLI | 每次调用自建临时 context，本就无共享状态；`persistState` profile 的这类短操作按状态文件排队，见 [登录态复用](login-and-opencli.md#persiststate-怎么回写) |
 
 `target.close` 关闭的是**调用方**的页面，不影响其他 session；插件卸载时
 `close()` 才整体拆掉所有 session 的 context 与进程。

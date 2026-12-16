@@ -52,3 +52,25 @@ test('standalone: the entry imports neither @deepseek-ai/cordis nor @deepseek-ai
   visit(new URL('../src/standalone.ts', import.meta.url).pathname)
   assert.deepEqual(offenders, [])
 })
+
+test('standalone: the index says which OpenCLI version is installed when it is one the plugin refuses', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-browser-standalone-opencli-'))
+  const pkg = path.join(dir, 'opencli')
+  fs.mkdirSync(pkg)
+  fs.writeFileSync(path.join(pkg, 'main.js'), 'process.exit(1)\n')
+  fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: '@jackwener/opencli', version: '3.1.0', bin: { opencli: 'main.js' } }))
+  const previous = process.env.DSH_BROWSER_OPENCLI
+  process.env.DSH_BROWSER_OPENCLI = pkg
+  const browser = createStandaloneBrowser({ dataDir: path.join(dir, 'data') })
+  try {
+    assert.match((await browser.tools[0]!.handler({})).text, /OpenCLI 3\.1\.0 is installed but not supported yet/)
+    const status = JSON.parse((await browser.tools[1]!.handler({ action: 'runtime.status' })).text).result ?? {}
+    assert.equal(status.opencliVersion, '3.1.0')
+    assert.match(status.opencliUnsupported, /OpenCLI 3\.1\.0 is installed, but dsh-browser supports OpenCLI >=1\.8\.0 <3 only/)
+  } finally {
+    if (previous === undefined) delete process.env.DSH_BROWSER_OPENCLI
+    else process.env.DSH_BROWSER_OPENCLI = previous
+    await browser.close()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})

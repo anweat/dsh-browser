@@ -27,7 +27,7 @@ import { BrowserService, sessionKeyFor } from '../src/browser-service.ts'
 import { resolveConfig } from '../src/config.ts'
 import { apply, inject } from '../src/index.ts'
 
-const CONSUMED_METHODS = ['render', 'snapshot', 'searchResults', 'opencli', 'close'] as const
+const CONSUMED_METHODS = ['render', 'snapshot', 'searchResults', 'searchPage', 'opencli', 'close'] as const
 
 // Function.length counts parameters before the first one with a default value.
 // render(url, rules, opts = {}), snapshot(url, rules, opts), searchResults(url, spec, opts = {}),
@@ -36,6 +36,7 @@ const REQUIRED_ARITY: Record<(typeof CONSUMED_METHODS)[number], number> = {
   render: 2,
   snapshot: 3,
   searchResults: 2,
+  searchPage: 2,
   opencli: 1,
   close: 0,
 }
@@ -133,9 +134,10 @@ test('render, snapshot and searchResults keep their result shapes and stay indep
   const sessionKey = sessionKeyFor({ id: 'ws-contract', session: { id: 'ws-contract' } } as never)
   await service.open(`${server.base}/other`, { session: sessionKey })
 
-  // render(url, rules, { signal, maxChars }) -> { title, text, html, usedRule? }
+  // render(url, rules, { signal, maxChars }) -> { title, text, html, usedRule?, finalUrl? }
   const rendered = await service.render(`${server.base}/page`, rules, { signal, maxChars: 200_000 })
-  assert.deepEqual(Object.keys(rendered).sort(), ['html', 'text', 'title', 'usedRule'])
+  assert.deepEqual(Object.keys(rendered).sort(), ['finalUrl', 'html', 'text', 'title', 'usedRule'])
+  assert.equal(rendered.finalUrl, `${server.base}/page`)
   assert.equal(rendered.title, 'Contract Page')
   assert.equal(rendered.usedRule, '127.0.0.1')
   assert.ok(rendered.text.includes(ARTICLE))
@@ -146,7 +148,7 @@ test('render, snapshot and searchResults keep their result shapes and stay indep
   const truncated = await service.render(`${server.base}/page`, rules, { signal, maxChars: 10 })
   assert.match(truncated.text, /Content truncated at 10 characters/)
 
-  // snapshot(url, rules, { signal, outDir, screenshot }) -> { title, text, htmlPath, screenshotPath?, usedRule? }
+  // snapshot(url, rules, { signal, outDir, screenshot }) -> { title, text, htmlPath, screenshotPath?, usedRule?, finalUrl? }
   const outDir = path.join(dir, 'snapshots')
   const withShot = await service.snapshot(`${server.base}/page`, rules, { signal, outDir, screenshot: true })
   assert.equal(withShot.title, 'Contract Page')

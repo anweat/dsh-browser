@@ -19,6 +19,7 @@ export const DEFAULT_ERROR_HINTS: Readonly<Partial<Record<ErrorCode, string>>> =
   CANCELLED: 'The call was cancelled before it finished.',
   CAPABILITY_UNAVAILABLE: 'This capability is not available in the current setup (see browser_index() for runtime state; runtime.status says which browser launches; runtime.install downloads Chromium when no Chrome / Edge is installed).',
   POLICY_DENIED: 'Blocked by the plugin policy for this automationMode or by input validation.',
+  RATE_LIMITED: 'Nothing ran: other operations were using the same login for too long. Wait until they have finished, then try again.',
   NOT_FOUND: 'The referenced item does not exist. Use automation.search to find valid ids.',
   VALIDATION_FAILED: 'The steps ran but an assert step did not hold, so the business result is not confirmed. Read the page (observe.read) to see what happened; if earlier steps submitted something, do not run them again blindly.',
   OUTCOME_UNKNOWN: 'A side-effecting step timed out, so it may or may not have taken effect. Verify the real result on the page (observe.read) before any retry; never resubmit blindly.',
@@ -160,6 +161,7 @@ export function mapError(error: unknown, action: string, opts: { signal?: AbortS
   if (error instanceof TargetStaleError) return { ...result('TARGET_STALE'), current: error.current }
   if (error instanceof OriginChangedError) return result('TARGET_STALE', 'Nothing ran. Call observe.read to see where the page is now, then call again: the new origin is judged on its own.')
   if (error instanceof RecipeValidationError) return result('INVALID_RECIPE')
+  if ((error as { code?: unknown } | null)?.code === 'RATE_LIMITED') return result('RATE_LIMITED')
   if (error instanceof RecipeAssertionError) return result('VALIDATION_FAILED')
   if (abortedByDeadline(opts.signal)) return result('DEADLINE')
   // A download over its size cap is a failure of the action, not a cancellation: nothing was cancelled by the caller

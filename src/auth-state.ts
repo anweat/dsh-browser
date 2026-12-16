@@ -17,7 +17,14 @@ import { hostAllowed } from './auth-profiles.ts'
 
 export interface StorageCookie { name: string; value: string; domain: string; path?: string; expires?: number; partitionKey?: unknown; [key: string]: unknown }
 export interface StorageOrigin { origin: string; localStorage?: { name: string; value: string }[]; indexedDB?: unknown[]; [key: string]: unknown }
-export interface StorageState { cookies: StorageCookie[]; origins: StorageOrigin[] }
+export interface StorageState {
+  cookies: StorageCookie[]
+  origins: StorageOrigin[]
+  /** Set on a context's state that was read with its IndexedDB. Without it, databases that are missing here say nothing about the file's. */
+  databasesRead?: boolean
+  /** Set when this state is that of a failed operation: a database only replaces the file's when it still holds every record the file has by then. */
+  keepRecords?: boolean
+}
 
 /** `kept`: the context had no usable cookie left, or the merge would have left none, so the file's cookies were kept. */
 export type WriteBackOutcome = 'written' | 'unchanged' | 'kept'
@@ -31,10 +38,10 @@ export type SaveLedger = Map<string, { changed: number; renewed: number }>
 export interface SaveTurn { order: number; ledger: SaveLedger }
 
 interface Change<T> { key: string; before?: T; after?: T }
-export interface StateDelta { cookies: Change<StorageCookie>[]; origins: { origin: string; entries: Change<string>[] }[] }
+export interface StateDelta { cookies: Change<StorageCookie>[]; origins: { origin: string; entries: Change<string>[]; databases: Change<unknown>[] }[]; keepRecords?: boolean }
 
 /** Cookie identity: name, domain, path and partition. The leading dot of a domain matters (host-only vs domain cookie). */
-function cookieKey(cookie: StorageCookie): string {
+export function cookieKey(cookie: StorageCookie): string {
   return JSON.stringify([cookie.name, cookie.domain.toLowerCase(), cookie.path ?? '/', cookie.partitionKey ?? ''])
 }
 
@@ -106,21 +113,27 @@ function changes<T>(before: Map<string, T>, after: Map<string, T>): Change<T>[] 
 }
 
 const cookieMap = (cookies: readonly StorageCookie[]) => new Map(cookies.map(cookie => [cookieKey(cookie), cookie]))
+const databaseMap = (origin: StorageOrigin | undefined) => new Map((origin?.indexedDB ?? []).map(database => [databaseName(database), database]))
 const entryMap = (origin: StorageOrigin | undefined) => new Map((origin?.localStorage ?? []).map(entry => [entry.name, entry.value]))
 
 /**
  * What a context changed. `baseline` is what it really loaded (an expired cookie of the file is not in it), both sides
  * cut to the profile's domains. A cookie that merely ran out meanwhile is not a deletion. Playwright reports every
- * origin that has localStorage, so an origin missing from `current` was cleared.
+ * origin that has localStorage, so an origin missing from `current` was cleared. IndexedDB goes by whole databases, and
+ * only when the context's was read (`databasesRead`).
  */
 export function computeDelta(baseline: StorageState, current: StorageState, now = Date.now()): StateDelta {
   const cookies = changes(cookieMap(baseline.cookies), cookieMap(current.cookies)).filter(change => change.after || !expired(change.before!, now))
   const before = new Map(baseline.origins.map(origin => [origin.origin, origin]))
   const after = new Map(current.origins.map(origin => [origin.origin, origin]))
   const origins = [...new Set([...before.keys(), ...after.keys()])]
-    .map(origin => ({ origin, entries: changes(entryMap(before.get(origin)), entryMap(after.get(origin))) }))
-    .filter(change => change.entries.length > 0)
-  return { cookies, origins }
+    .map(origin => ({
+      origin,
+      entries: changes(entryMap(before.get(origin)), entryMap(after.get(origin))),
+      databases: current.databasesRead ? changes(databaseMap(before.get(origin)), databaseMap(after.get(origin))) : [],
+    }))
+    .filter(change => change.entries.length + change.databases.length > 0)
+  return { cookies, origins, ...current.keepRecords ? { keepRecords: true } : {} }
 }
 
 /**
@@ -153,7 +166,7 @@ function merge<T>(current: Map<string, T>, delta: readonly Change<T>[], valueOf:
 
 interface Applied { entry: string; renewal: boolean }
 
-/** The file's content with a delta merged in; everything the delta does not name (other domains, expired cookies, IndexedDB) is carried over. */
+/** The file's content with a delta merged in; everything the delta does not name (other domains, expired cookies, databases that were not read) is carried over. */
 export function applyDelta(file: Record<string, unknown> | undefined, delta: StateDelta, turn?: SaveTurn, done: Applied[] = []): Record<string, unknown> {
   const cookies = cookieMap((file?.cookies ?? []) as StorageCookie[])
   merge(cookies, delta.cookies, cookie => cookie.value, turn, 'cookie', done)
@@ -162,22 +175,29 @@ export function applyDelta(file: Record<string, unknown> | undefined, delta: Sta
     const target = origins.find(origin => origin.origin === change.origin)
     const entries = entryMap(target)
     merge(entries, change.entries, value => value, turn, change.origin, done)
-    const next: StorageOrigin = { ...target ?? { origin: change.origin }, localStorage: [...entries].map(([name, value]) => ({ name, value })) }
-    const empty = entries.size === 0 && !next.indexedDB?.length
+    const databases = databaseMap(target)
+    const usable = delta.keepRecords ? change.databases.filter(({ key, after }) => after !== undefined && !(databases.has(key) && lostRecords(databases.get(key), after))) : change.databases
+    merge(databases, usable, database => JSON.stringify(database), turn, 'indexedDB ' + change.origin, done)
+    const { indexedDB: _replaced, ...rest } = target ?? { origin: change.origin }
+    const next: StorageOrigin = { ...rest, localStorage: [...entries].map(([name, value]) => ({ name, value })), ...databases.size ? { indexedDB: [...databases.values()] } : {} }
+    const empty = entries.size === 0 && databases.size === 0
     origins = target ? origins.flatMap(origin => origin !== target ? [origin] : empty ? [] : [next]) : empty ? origins : [...origins, next]
   }
   return { ...file, cookies: [...cookies.values()], origins }
 }
 
 /**
- * What is left of a delta when the file's login is to survive: no cookie change, and of localStorage only keys the file
- * does not have yet. A logout clears or blanks localStorage along with the cookies, and half of a login is none.
+ * What is left of a delta when the file's login is to survive: no cookie change, and of localStorage and IndexedDB only
+ * keys and databases the file does not have yet. A logout clears or blanks localStorage along with the cookies, and half of a login is none.
  */
 function additionsOnly(file: Record<string, unknown>, delta: StateDelta): StateDelta {
-  const origins = new Map(((file.origins ?? []) as StorageOrigin[]).map(origin => [origin.origin, entryMap(origin)]))
+  const origins = new Map(((file.origins ?? []) as StorageOrigin[]).map(origin => [origin.origin, origin]))
+  const added = <T>(changes: readonly Change<T>[], known: Map<string, unknown>) => changes.filter(change => change.after !== undefined && !known.has(change.key))
   return {
     cookies: [],
-    origins: delta.origins.map(({ origin, entries }) => ({ origin, entries: entries.filter(entry => entry.after !== undefined && !origins.get(origin)?.has(entry.key)) })).filter(change => change.entries.length > 0),
+    origins: delta.origins
+      .map(({ origin, entries, databases }) => ({ origin, entries: added(entries, entryMap(origins.get(origin))), databases: added(databases, databaseMap(origins.get(origin))) }))
+      .filter(change => change.entries.length + change.databases.length > 0),
   }
 }
 
@@ -257,6 +277,67 @@ export function writeBackState(file: string, domains: readonly string[], baselin
   return keep ? 'kept' : 'written'
 }
 
+// ── which records a database holds ───────────────────────────────────────────
+
+type Store = { name?: unknown; keyPath?: unknown; keyPathArray?: unknown; records?: unknown }
+type Database = { name?: unknown; stores?: Store[] }
+export const databaseName = (database: unknown): string => String((database as Database)?.name ?? '')
+
+/**
+ * Whether `after` may lack a record that `before` has. Goes by the records' keys: a deleted record and a new one leave
+ * the count as it was. A record whose key cannot be told counts as lost, unless the same record is there unchanged.
+ */
+export function lostRecords(before: unknown, after: unknown): boolean {
+  const stores = new Map(((after as Database).stores ?? []).map(store => [store.name, store]))
+  return ((before as Database).stores ?? []).some(old => {
+    const store = stores.get(old.name)
+    if (!store) return true
+    if (old.records === undefined) return false
+    if (!Array.isArray(old.records)) return true
+    const now = Array.isArray(store.records) ? store.records : []
+    const keys = new Set(now.map(record => recordKey(store, record)))
+    const same = new Set(now.map(record => JSON.stringify(record)))
+    return old.records.some(record => {
+      const key = recordKey(old, record)
+      return (key === undefined || !keys.has(key)) && !same.has(JSON.stringify(record))
+    })
+  })
+}
+
+/**
+ * The key of a record as Playwright's storageState writes it: beside the value (`key`, or `keyEncoded` when it is not
+ * plain JSON), or inside it at the store's key path. Undefined when it cannot be told.
+ */
+function recordKey(store: Store, record: unknown): string | undefined {
+  if (!record || typeof record !== 'object') return undefined
+  const { key, keyEncoded, value, valueEncoded } = record as Record<string, unknown>
+  const inside = (path: unknown): unknown => typeof path !== 'string' ? undefined : path === '' ? value ?? valueEncoded : path.split('.').reduce(field, value ?? valueEncoded)
+  const found = key !== undefined ? key : keyEncoded !== undefined ? keyEncoded : Array.isArray(store.keyPathArray) ? store.keyPathArray.map(inside) : inside(store.keyPath)
+  const plain = plainKey(found)
+  return plain === undefined ? undefined : JSON.stringify(plain)
+}
+
+/** A field of a plain object, or of one in Playwright's encoding: `{ o: [{ k, v }], id }`. */
+function field(value: unknown, name: string): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const { o, id } = value as { o?: unknown; id?: unknown }
+  if (Array.isArray(o) && typeof id === 'number') return (o as { k?: unknown; v?: unknown }[]).find(entry => entry?.k === name)?.v
+  return Object.hasOwn(value, name) ? (value as Record<string, unknown>)[name] : undefined
+}
+
+/** What can be an IndexedDB key: text, a number, a date or bytes (encoded), or a list of those. */
+function plainKey(value: unknown): unknown {
+  if (typeof value === 'string' || typeof value === 'number') return value
+  if (!value || typeof value !== 'object') return undefined
+  const list = Array.isArray(value) ? value : (value as { a?: unknown }).a
+  if (Array.isArray(list)) {
+    const keys = list.map(plainKey)
+    return keys.includes(undefined) ? undefined : keys
+  }
+  const { d, ta, ab } = value as Record<string, unknown>
+  return typeof d === 'string' || ta !== undefined || ab !== undefined ? value : undefined
+}
+
 /** Windows refuses to replace a file another program has open (a virus scanner, a sync tool); that usually passes quickly. */
 const BUSY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES'])
 
@@ -272,4 +353,17 @@ export async function writeBackStateWithRetry(file: string, domains: readonly st
       await new Promise(resolve => setTimeout(resolve, delay))
     }
   }
+}
+
+/** Above this, the IndexedDB of a context is not saved; what the file holds stays. */
+export const INDEXEDDB_LIMIT_BYTES = 5 * 1024 * 1024
+
+/** The state of a context with its IndexedDB, or without it when the browser cannot give it or it is too large. */
+export async function readContextState(context: { storageState(options?: { indexedDB?: boolean }): Promise<unknown> }): Promise<{ state: { cookies?: unknown; origins?: unknown }; databasesRead: boolean }> {
+  try {
+    const state = await context.storageState({ indexedDB: true }) as { cookies?: unknown; origins?: { indexedDB?: unknown }[] }
+    const size = (state.origins ?? []).reduce((sum, origin) => sum + (origin.indexedDB ? Buffer.byteLength(JSON.stringify(origin.indexedDB)) : 0), 0)
+    if (size <= INDEXEDDB_LIMIT_BYTES) return { state, databasesRead: true }
+  } catch { /* read again without it; a closed browser fails again, and the caller handles that */ }
+  return { state: await context.storageState() as { cookies?: unknown; origins?: unknown }, databasesRead: false }
 }
