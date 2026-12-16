@@ -14,8 +14,9 @@ import type { SettingsFieldSpec, SettingsFormScope, SettingsFieldState, Settings
 import { type LineIssue } from './properties-form.ts';
 import { type PolicyFieldName } from './policy-fields.ts';
 import { type AuthProfileEntry } from './auth-profiles-form.ts';
+import { type LoginProfileEntry } from './login-profiles-form.ts';
 import { type PromptDefaults, type PromptExtraEntry, type PromptExtraKind, type PromptExtraValue, type PromptTextFieldId } from './prompts-form.ts';
-export type SectionField = 'enabled' | 'automationMode' | 'toolSurface' | 'browserRuntime' | 'channel' | 'headless' | 'opencliEnabled' | 'autoInstall' | 'storageStatePath' | 'defaultAuthProfile' | 'executablePath' | 'snapshotDir' | 'verbose' | 'cdpPort' | 'maxSessions' | 'downloadDir' | 'downloadMaxBytes' | 'allowPrivateHosts' | 'viewportMode' | 'viewportWidth' | 'viewportHeight' | 'userAgent' | 'locale' | 'timezoneId' | 'proxyServer' | 'proxyBypass';
+export type SectionField = 'enabled' | 'automationMode' | 'toolSurface' | 'browserRuntime' | 'channel' | 'headless' | 'opencliEnabled' | 'autoInstall' | 'storageStatePath' | 'defaultAuthProfile' | 'defaultLoginProfile' | 'executablePath' | 'snapshotDir' | 'verbose' | 'cdpPort' | 'maxSessions' | 'downloadDir' | 'downloadMaxBytes' | 'allowPrivateHosts' | 'viewportMode' | 'viewportWidth' | 'viewportHeight' | 'userAgent' | 'locale' | 'timezoneId' | 'proxyServer' | 'proxyBypass';
 /** Retained name for callers that predate the section/JSON split. */
 export type SettingField = SectionField;
 /** One control's state, as the shared form model reports it. */
@@ -123,6 +124,8 @@ export declare class BrowserSettingsController {
         editPolicyKey: (field: PolicyFieldName, key: string, text: string) => void;
         saveAuthProfile: (id: string, entry: AuthProfileEntry) => void;
         removeAuthProfile: (id: string) => void;
+        saveLoginProfile: (id: string, entry: LoginProfileEntry) => void;
+        removeLoginProfile: (id: string) => void;
         resetPromptExtras: () => void;
         setPromptExtra: (kind: PromptExtraKind, key: string, value: PromptExtraValue | undefined) => void;
         hooks: {
@@ -191,6 +194,11 @@ export declare class BrowserSettingsController {
     saveAuthProfile(id: string, entry: AuthProfileEntry): void;
     /** Remove one profile from the baseline configuration. */
     removeAuthProfile(id: string): void;
+    private stageLoginProfiles;
+    /** Add or replace one login profile. A blank OpenCLI profile is left out (OpenCLI's own default). */
+    saveLoginProfile(id: string, entry: LoginProfileEntry): void;
+    /** Remove one login profile; a default that named it is cleared with it, so the save is not left pointing at nothing. */
+    removeLoginProfile(id: string): void;
     snapshot(): BrowserCardState;
     dispose(): void;
     private project;

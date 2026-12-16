@@ -35,6 +35,15 @@ export declare function checkProxyServer(value: unknown, label: string, fail: Fa
 export declare function checkProxyBypass(value: unknown, label: string, fail: Fail): string;
 /** A directory setting must be an absolute path (POSIX, drive letter, or UNC); a relative one would depend on the host's working directory. */
 export declare function checkAbsoluteDirectory(value: unknown, label: string, fail: Fail): string;
+export declare const LOGIN_PROFILE_ID: RegExp;
+export declare const LOGIN_PLATFORM_ID: RegExp;
+export declare const LOGIN_MAX_PROFILES = 16;
+export declare const LOGIN_MAX_PLATFORMS = 50;
+export declare const LOGIN_LABEL_MAX = 40;
+export declare const LOGIN_OPENCLI_PROFILE_MAX = 64;
+/** One OpenCLI profile alias or contextId: trimmed, 1-64 characters, no whitespace, not starting with `-` (it is passed to `--profile`). */
+export declare function checkOpencliProfile(value: unknown, label: string, fail: Fail): string;
+export declare function checkLoginLabel(value: unknown, label: string, fail: Fail): string;
 /** The Fail type for callers that do not import it separately. */
 export type RuleFail = Fail;
 export {};

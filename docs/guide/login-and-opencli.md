@@ -113,3 +113,13 @@ opencli doctor
 
 `opencli.run` 是通用高级入口，可能调用发布、删除、发帖等 adapter，因此无论命令看起来是否只读，
 除 `unrestricted` 外都要求原生一次性审批。常规搜索仍优先走 `dsh-web-search-pro` 的只读工具。
+
+## OpenCLI 登录 profile
+
+可选。OpenCLI 通过 Browser Bridge 扩展驱动你的 Chrome，每个装了扩展的 Chrome profile 就是一个 OpenCLI profile（有 contextId，可起别名）。配置 `loginProfiles` 后，平台搜索（Web Search Pro）可以按平台选择在哪个 Chrome profile 里跑，而不是总用 OpenCLI 的默认 profile。`loginProfiles` 和 `defaultLoginProfile` 都为空时功能关闭，所有行为与以前完全一样。它与 `authProfiles`（Playwright storageState 文件）是两回事：这里只记 OpenCLI 的 profile 名，登录留在你的 Chrome 里。
+
+每个 profile 有显示名、可选的 `opencliProfile`（别名或 contextId，传给 `opencli --profile`）和已登录的平台列表。给平台选 profile 的规则（`browser.loginProfileFor({ platform })`）：只有一个 profile 列了该平台就用它；有多个就用默认 profile（不在其中则取名称排第一的）；都没列就用默认 profile；没配任何 profile 则没有结果。写错的条目会被丢弃并出现在“需要注意”的配置警告里，不会让插件起不来。
+
+**状态**：平台搜索把结果报给 `browser.reportLoginOutcome(...)`，插件把“可用 / 需要登录 / 未确认 / 被拦”连同时间记在数据目录的 `login-status.json` 里，设置卡片里显示。文件里只有状态、来源（搜索 / 检查）、时间和一个简短的错误代码，**没有账号名、身份信息或 cookie**；超过 2000 行丢最旧的，文件损坏时从空开始并把坏文件留作 `.bad`。连接状态是只读地问 OpenCLI daemon（`127.0.0.1:19825/status`）和读 OpenCLI 自己的别名文件得到的，daemon 不可达时显示“不知道”；这只在 OpenCLI 启用时进行。
+
+**检查**：设置卡片里每个平台的“检查”按钮会运行一次 `opencli [--profile X] <平台> whoami -f json`（走与其他 OpenCLI 调用相同的限流，60 秒上限），只读取是否已登录，别的字段一律丢弃。**只有你点按钮才会检查**，模型没有对应的动作，也不会因此访问站点。没有 `whoami` 的站点会告诉你“不能在这里检查”，不改变状态；Chrome profile 没连上会说明哪个 profile 没连上。

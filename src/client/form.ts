@@ -21,11 +21,12 @@ import {
 import { propertyDocs, type DocLang } from './property-docs.ts'
 import { POLICY_SPECS, defaultOf, parsePolicyText, valueText, type PolicyFieldName } from './policy-fields.ts'
 import { parseProfiles, validAuthProfiles, type AuthProfileEntry } from './auth-profiles-form.ts'
+import { parseLoginProfiles, validLoginProfiles, type LoginProfileEntry } from './login-profiles-form.ts'
 import { PROMPT_TEXT_FIELDS, extraEntries, withExtraEntry, canonicalPrompts, pruneDefaultExtras, type PromptDefaults, type PromptExtraEntry, type PromptExtraKind, type PromptExtraValue, extrasText, getAt, setAt, validExtras, validPrompts, withExtras, type PromptTextFieldId } from './prompts-form.ts'
 
 export type SectionField =
   | 'enabled' | 'automationMode' | 'toolSurface' | 'browserRuntime' | 'channel' | 'headless' | 'opencliEnabled'
-  | 'autoInstall' | 'storageStatePath' | 'defaultAuthProfile'
+  | 'autoInstall' | 'storageStatePath' | 'defaultAuthProfile' | 'defaultLoginProfile'
   | 'executablePath' | 'snapshotDir' | 'verbose' | 'cdpPort' | 'maxSessions'
   | 'downloadDir' | 'downloadMaxBytes' | 'allowPrivateHosts'
   | 'viewportMode' | 'viewportWidth' | 'viewportHeight' | 'userAgent' | 'locale' | 'timezoneId' | 'proxyServer' | 'proxyBypass'
@@ -199,6 +200,7 @@ export const FIELD_SPECS: readonly SettingsFieldSpec[] = [
   booleanField('autoInstall'),
   textField('storageStatePath'),
   textField('defaultAuthProfile'),
+  textField('defaultLoginProfile'),
   textField('executablePath'),
   textField('snapshotDir'),
   checkedTextField('downloadDir'),
@@ -221,6 +223,7 @@ export const JSON_FIELD_SPECS: readonly SettingsFieldSpec[] = [
   jsonField('automationAssets', validAssetPolicy),
   jsonField('prompts', validPrompts),
   jsonField('authProfiles', validAuthProfiles),
+  jsonField('loginProfiles', validLoginProfiles),
   stringArrayField('args'),
 ] as const
 
@@ -282,6 +285,8 @@ export class BrowserSettingsController {
       editPolicyKey: (field: PolicyFieldName, key: string, text: string) => this.editPolicyKey(field, key, text),
       saveAuthProfile: (id: string, entry: AuthProfileEntry) => this.saveAuthProfile(id, entry),
       removeAuthProfile: (id: string) => this.removeAuthProfile(id),
+      saveLoginProfile: (id: string, entry: LoginProfileEntry) => this.saveLoginProfile(id, entry),
+      removeLoginProfile: (id: string) => this.removeLoginProfile(id),
       resetPromptExtras: () => this.resetPromptExtras(),
       setPromptExtra: (kind: PromptExtraKind, key: string, value: PromptExtraValue | undefined) => this.setPromptExtra(kind, key, value),
     }
@@ -543,6 +548,31 @@ export class BrowserSettingsController {
     const current = parseProfiles(this.form.field('authProfiles').text)
     delete current[id]
     this.stageProfiles(current)
+  }
+
+  // --- OpenCLI login profiles: the same staging, one `loginProfiles` map -----------------------------------------
+
+  private stageLoginProfiles(next: Record<string, LoginProfileEntry>): void {
+    const spec = ALL_FIELD_SPECS.find(entry => entry.field === 'loginProfiles')!
+    const stored = this.scope.getSnapshot().value?.loginProfiles
+    const canonical = (map: Record<string, LoginProfileEntry>) => JSON.stringify(Object.keys(map).sort().map(id => [id, map[id]!.label, map[id]!.opencliProfile ?? '', [...map[id]!.platforms]]))
+    const same = canonical(next) === canonical(parseLoginProfiles(spec.format(stored)))
+    this.form.actions().edit('loginProfiles', same ? spec.format(stored) : JSON.stringify(next, null, 2))
+  }
+
+  /** Add or replace one login profile. A blank OpenCLI profile is left out (OpenCLI's own default). */
+  saveLoginProfile(id: string, entry: LoginProfileEntry): void {
+    const current = parseLoginProfiles(this.form.field('loginProfiles').text)
+    const opencliProfile = entry.opencliProfile?.trim()
+    this.stageLoginProfiles({ ...current, [id]: { label: entry.label.trim(), ...opencliProfile ? { opencliProfile } : {}, platforms: [...entry.platforms] } })
+  }
+
+  /** Remove one login profile; a default that named it is cleared with it, so the save is not left pointing at nothing. */
+  removeLoginProfile(id: string): void {
+    const current = parseLoginProfiles(this.form.field('loginProfiles').text)
+    delete current[id]
+    this.stageLoginProfiles(current)
+    if (this.form.field('defaultLoginProfile').text === id) this.form.actions().edit('defaultLoginProfile', '')
   }
 
   snapshot(): BrowserCardState { return this.store.getSnapshot() }

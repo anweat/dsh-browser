@@ -11,6 +11,7 @@ import { type PromptsSource } from './prompts.ts';
 import { type AutomationAssetPolicy, type AutomationAssetPolicyInput } from './automation-assets.ts';
 import { type ContextOptions, type ViewportMode } from './context-options.ts';
 import { MAX_DOWNLOAD_BYTES_LIMIT } from './config-rules.ts';
+import { type LoginProfileConfig, type ResolvedLoginProfiles } from './login-profiles.ts';
 export { MAX_DOWNLOAD_BYTES_LIMIT };
 /** Schema keys that are not settings (see {@link MISPLACED_KEYS}); the settings card has no control for them. */
 export declare const MISPLACED_CONFIG_KEYS: readonly string[];
@@ -59,6 +60,13 @@ export interface Config {
     authProfiles?: Record<string, AuthProfileConfig>;
     /** Optional named profile used when a caller does not select one. */
     defaultAuthProfile?: string;
+    /**
+     * OpenCLI login profiles: which Chrome profile (as OpenCLI knows it) each platform search runs in, by id. Not the
+     * storageState `authProfiles`. Empty (default) = the feature is off.
+     */
+    loginProfiles?: Record<string, LoginProfileConfig>;
+    /** The login profile used for a platform no profile lists; must name an existing profile (the only profile is the default). */
+    defaultLoginProfile?: string;
     /** Domain-scoped, hash-pinned browser enhancement packs. */
     rulePacks?: Record<string, RulePackConfig>;
     /** Explicit browser executable path override (rare). */
@@ -136,6 +144,10 @@ export interface ResolvedConfig {
     storageStatePath?: string;
     authProfiles: Record<string, AuthProfileConfig>;
     defaultAuthProfile?: string;
+    /** Live view of `loginProfiles` / `defaultLoginProfile` (a settings save applies without a restart): `current()` reads them at call time. */
+    login: {
+        current(): ResolvedLoginProfiles;
+    };
     rulePacks: Record<string, RulePackConfig>;
     executablePath?: string;
     opencliEnabled: boolean;
@@ -156,6 +168,8 @@ export interface ResolvedConfig {
     authDir: string;
     /** The managed policy overlay file (see policy-overlay.ts). */
     policyOverlayFile: string;
+    /** `login-status.json`: what searches and checks have seen of each login profile (states and times only). */
+    loginStatusFile: string;
     /** Context options applied to every context the plugin creates (viewport, user agent, locale, time zone, proxy). */
     contextDefaults: ContextOptions;
     /** Settings that were read but have no effect, shown in `runtime.status`. */

@@ -3,6 +3,8 @@ import type { Context } from './context-types.ts';
 import { type BrowserCardState } from './form.ts';
 import type { PromptExtraKind, PromptExtraValue, PromptTextFieldId } from './prompts-form.ts';
 import type { AuthProfileEntry } from './auth-profiles-form.ts';
+import type { LoginProfileEntry } from './login-profiles-form.ts';
+import { type LoginStatusState } from './login-status-client.ts';
 import type { PolicyFieldName } from './policy-fields.ts';
 import { type PromptsStatusState } from './prompts-status-client.ts';
 import { type PolicyStatusState } from './policy-status-client.ts';
@@ -35,6 +37,13 @@ export type BrowserSettingsCardProps = PropsLocale<typeof NS> & {
     /** The login-profile list: add or replace one profile, or remove one, in the staged configuration. */
     saveAuthProfile: (id: string, entry: AuthProfileEntry) => void;
     removeAuthProfile: (id: string) => void;
+    /** The OpenCLI login-profile list: add or replace one profile, or remove one, in the staged configuration. */
+    saveLoginProfile: (id: string, entry: LoginProfileEntry) => void;
+    removeLoginProfile: (id: string) => void;
+    /** What the plugin has seen of each login profile (connection, states), and the user's own check of one platform. */
+    useLoginStatus: <R>(selector: (snapshot: LoginStatusState) => R) => R;
+    refreshLoginStatus: () => void;
+    checkLogin: (profile: string, platform: string) => Promise<void>;
     usePromptsStatus: <R>(selector: (snapshot: PromptsStatusState) => R) => R;
     refreshPromptsStatus: () => void;
     exportPromptDefaults: () => Promise<void>;

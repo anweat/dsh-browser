@@ -118,12 +118,12 @@ test('browser settings panel covers every public browser configuration field', (
   // Single-input controls, and the JSON code editors kept apart from them.
   const fields = [
     'enabled', 'automationMode', 'toolSurface', 'browserRuntime', 'channel', 'headless', 'opencliEnabled',
-    'autoInstall', 'storageStatePath', 'defaultAuthProfile',
+    'autoInstall', 'storageStatePath', 'defaultAuthProfile', 'defaultLoginProfile',
     'executablePath', 'snapshotDir', 'verbose', 'cdpPort', 'maxSessions',
     'downloadDir', 'downloadMaxBytes', 'allowPrivateHosts', 'viewportMode', 'viewportWidth', 'viewportHeight', 'userAgent', 'locale', 'timezoneId', 'proxyServer', 'proxyBypass',
   ]
   assert.deepEqual(FIELD_SPECS.map(spec => spec.field).toSorted(), fields.toSorted())
-  assert.deepEqual(JSON_FIELD_SPECS.map(spec => spec.field).toSorted(), ['args', 'authProfiles', 'automationAssets', 'prompts', 'usagePolicy'])
+  assert.deepEqual(JSON_FIELD_SPECS.map(spec => spec.field).toSorted(), ['args', 'authProfiles', 'automationAssets', 'loginProfiles', 'prompts', 'usagePolicy'])
 
   // Every rendered field must be `.volatile()` in the Host schema: `volatileForm`
   // drops unmarked fields, so a control for one could never be written.

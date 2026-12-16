@@ -29,6 +29,8 @@ import { type UserscriptValidation } from './scripts.ts';
 import { type AutomationMode } from './freedom.ts';
 import { type OpencliCatalogFilter, type OpencliCatalogItem } from './opencli-catalog.ts';
 import { UsageGovernor } from './usage-policy.ts';
+import { type LoginCheckResult, type LoginProfilesView, type LoginSeams } from './login-service.ts';
+import type { LoginAction, LoginOutcome } from './login-status.ts';
 import { type PlatformSpec, type SearchItem, type SearchPageResult } from './search-signals.ts';
 import { type AuditEntry, type ChangeMeta, type Direction, type PolicyChange, type PolicyDiff } from './policy-overlay.ts';
 import { type BrowserTarget } from './locator.ts';
@@ -349,6 +351,8 @@ export declare class BrowserService {
     private readonly journals;
     /** How many sessions may hold a context+page at once before LRU eviction. */
     private readonly sessionLimit;
+    /** OpenCLI login profiles: which Chrome profile a platform runs in, and what was seen of its logins. */
+    private readonly login;
     /**
      * `probe` replaces what the service reads from the machine (system browsers, file existence); tests use it, the
      * plugin never passes it.
@@ -356,6 +360,7 @@ export declare class BrowserService {
     constructor(config: ResolvedConfig, probe?: {
         systemBrowsers?: () => SystemBrowser[];
         exists?: (file: string) => boolean;
+        login?: LoginSeams;
     });
     available(): boolean;
     /** Pick up an overlay file that changed on disk (another process, the panel). Cheap: one stat. */
@@ -384,6 +389,8 @@ export declare class BrowserService {
         before: Record<string, unknown>;
         after: Record<string, unknown>;
     }>;
+    /** The warnings found at startup, plus those of a login-profile edit saved since (the live settings are read again). */
+    private configWarnings;
     /** The effective policy, where each value comes from, and the newest audit entries. */
     policyReport(opts?: {
         auditLimit?: number;
@@ -533,6 +540,29 @@ export declare class BrowserService {
     /** `list` and `--help`: local metadata, no site traffic, so they do not queue behind (or use up) the site pacing. */
     private opencliLocal;
     private runOpencliChecked;
+    /** The configured login profiles with their connection and last-seen states. Answers with the service or OpenCLI off (connected is then `unknown`). */
+    loginProfiles(): Promise<LoginProfilesView>;
+    /** The login profile a platform search should run in, or undefined when none is configured. Synchronous, no I/O. */
+    loginProfileFor(input: {
+        platform: string;
+    }): {
+        id: string;
+        label: string;
+        opencliProfile?: string;
+    } | undefined;
+    /** Record what a search found for a login profile. Synchronous, never throws, ignores unknown profiles and bad input. */
+    reportLoginOutcome(input: {
+        profile: string;
+        platform: string;
+        action: LoginAction;
+        outcome: LoginOutcome;
+        code?: string;
+    }): void;
+    /** The settings card's "check": runs `whoami` for one platform of one login profile, only when the user asks. */
+    loginCheck(input: {
+        profile: string;
+        platform: string;
+    }): Promise<LoginCheckResult>;
     opencliDoctor(signal?: AbortSignal): Promise<CliResult>;
     /** Every adapter OpenCLI lists, once: 1.8 as one array, 2.x page by page (25 is the default page, 100 the most). A failing or malformed page is an error, never a short catalog. */
     private loadOpencliCatalog;

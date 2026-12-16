@@ -137,6 +137,7 @@ Change them in the settings card, or in the profile configuration (a fully comme
 | `browserRuntime` | `playwright` | `patchright`: Chromium only, friendlier to automation detection |
 | `opencliEnabled` | `true` | master switch for OpenCLI; without OpenCLI installed it only makes `opencli.*` unavailable |
 | `authProfiles` / `defaultAuthProfile` | empty | domain-scoped login states (`allowedDomains`, `storageStatePath`, `persistState`) |
+| `loginProfiles` / `defaultLoginProfile` | empty | OpenCLI login profiles: a platform search picks the Chrome profile by platform (`label`, `opencliProfile`, `platforms`); empty = off, see [login state and OpenCLI](https://github.com/anweat/dsh-browser/blob/master/docs/guide/login-and-opencli.md#opencli-登录-profile) (Chinese) |
 | `allowPrivateHosts` | `false` | lets the agent put localhost and private-network addresses into login domains |
 | `downloadDir` / `downloadMaxBytes` | `$DSH_HOME/data/browser/downloads` / 100 MiB | download directory and per-file cap |
 
