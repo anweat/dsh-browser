@@ -2,6 +2,7 @@
 // Every check on a new method of the browser plugin looks at the recorded service calls, not only at the answer: when a method is
 // missing the search plugin silently falls back to its old behaviour, and the answer alone would still look right.
 import assert from 'node:assert/strict'
+import { SAVED } from './fixtures/servers.mjs'
 
 export const web = (k, action, args = {}) => ({ k, tool: 'web_call', args: { action, args } })
 export const search = (k, platform, query, more = {}) => web(k, 'search.run', { query, platform, ...more })
@@ -39,7 +40,7 @@ const wiki = env => `http://wiki.localhost:${env.sitePort}`
 
 /** Questions to what was recorded, limited to the time of one step. */
 export class Evidence {
-  constructor({ log, cli, hits, daemon }) { Object.assign(this, { log, cli, hits, daemon }) }
+  constructor({ log, cli, hits, daemon, files }) { Object.assign(this, { log, cli, hits, daemon, files }) }
   step(k) { const row = this.log.steps[k]; assert.ok(row, `step ${k} did not run`); return row }
   in(k, rows) { const { from, to } = this.step(k); return rows.filter(row => row.at >= from - 5 && row.at <= to + 5) }
   calls(k, method) { return this.in(k, this.log.service).filter(row => row.method === method) }
@@ -199,6 +200,7 @@ const wikiChecks = [
     const end = (k, method) => new URL(e.used(k, method)[0].finalUrl)
     assert.equal(end('wiki-read', 'render').pathname, '/page/1'); assert.equal(end('wiki-snapshot', 'snapshot').pathname, '/page/2')
     assert.deepEqual([end('leave', 'render').hostname, end('leave', 'render').pathname], ['pub.localhost', '/landing'])
+    for (const [k, method] of [['wiki-read', 'render'], ['wiki-snapshot', 'snapshot'], ['leave', 'render']]) assert.doesNotMatch(e.used(k, method)[0].finalUrl, /[?#@]/)
   }],
   ['M3b.5', 'pacedBy：平台的每次访问都标成由调用方限速，两次访问隔开 2 秒', e => {
     for (const [k, method] of [['wiki-html', 'searchPage'], ['wiki-json', 'render'], ['wiki-read', 'render'], ['wiki-snapshot', 'snapshot']]) e.used(k, method, call => JSON.stringify(call.args).includes('"pacedBy":"caller"'))
@@ -214,6 +216,33 @@ const wikiChecks = [
   ['M3b.8', 'sources.status 写明自有平台需要登录', e => seen(e.good('wiki-status'), /需要登录/)],
 ]
 
+// One platform and one login file per host: what the search plugin leaves alone after one answer must not hide the next.
+const SAVED_IDS = Object.keys(SAVED).map(host => [host.split('.')[0], host])
+const savedProfiles = env => ({ authProfiles: Object.fromEntries(SAVED_IDS.map(([id, host]) => [id, { storageStatePath: env.savedFiles[host], allowedDomains: [host], persistState: true }])) })
+const savedSteps = env => SAVED_IDS.flatMap(([id, host]) => {
+  const site = `http://${host}:${env.sitePort}`
+  return [
+    web(`${id}-create`, 'platforms.create', { id, name: `站点 ${id}`, summary: '文档', domains: [host], authProfile: id, loginUrl: `${site}/login` }),
+    web(`${id}-direction`, 'platforms.direction', { id, ...DIRECTION }),
+    web(`${id}-entry`, 'platforms.entry', { id, name: 'pages', kind: 'html', url: `${site}/search?q={query}`, item: 'li.result', title: 'h3', link: 'a' }),
+    // The search first: after a 503 on a read the search plugin leaves the platform alone for a while.
+    search(`${id}-search`, id, '部署', { entry: 'pages' }),
+    web(`${id}-read`, 'read.fetch', { url: `${site}/page/1` }),
+  ]
+})
+const saved = (id, title, check) => [`persist.${id}`, title, e => {
+  const host = `${id}.localhost`, hits = e.hits.filter(hit => hit.host === host)
+  e.used(`${id}-read`, 'render', call => JSON.stringify(call.args).includes(`"authProfile":"${id}"`))
+  assert.match(e.used(`${id}-search`, 'searchPage', call => JSON.stringify(call.args).includes(`"authProfile":"${id}"`))[0].result, /"state":"ok"/)
+  for (const path of ['/page/1', '/search']) assert.ok(hits.some(hit => hit.path.startsWith(path) && hit.login), `${path} was not opened with the login`)
+  check(e.files.before[host], e.files.after[host], Object.fromEntries(JSON.parse(e.files.after[host]).cookies.map(cookie => [cookie.name, cookie.value])))
+}]
+const savedChecks = [
+  saved('fine', '200：登录文件照常更新，网站删掉的项也删掉（对照）', (_, __, cookies) => same(cookies, { sid: 'good', theme: 'new' })),
+  saved('deny', '403 的页面上有结果：结果照给，登录文件一个字节都不改', (before, after) => assert.equal(after, before)),
+  saved('down', '503 的页面上有结果：只写入新的值，原有的项一个都不删', (_, __, cookies) => same(cookies, { sid: 'good', keep: 'old', theme: 'new' })),
+]
+
 const ordinarySteps = () => [web('plain-search', 'search.run', { query: 'ordinary words' }), web('plain-read', 'read.fetch', { url: 'http://plain.fixture.test/doc/1' })]
 const ordinaryChecks = [['ordinary', '普通搜索和普通读取照常', e => { seen(e.good('plain-search'), /ordinary words plain 1/); seen(e.good('plain-read'), /正文/) }]]
 const plainOpencli = ['opencli', 'OpenCLI 平台照常搜索，不带 --profile', e => { e.good('weibo'); same(e.searches('weibo').map(run => run.profile), [undefined]) }]
@@ -227,6 +256,13 @@ export const SCENARIOS = [
   { id: 'user-scope', home: 'new', opencli: '1.8.8', title: '用户在设置里限定了范围', browser: { ...LOGIN, loginScope: ['home'] },
     steps: () => [search('asks-work', 'zhihu', 'first', { loginScope: ['work'] }), search('asks-nothing', 'douyin', 'first'), search('weibo', 'weibo', 'first')],
     checks: [['M2.7', '用户的范围优先于模型给的：范围外的档案一次都不调用，包括快速检查', e => { for (const k of ['asks-work', 'asks-nothing', 'weibo']) e.good(k); same([...new Set(e.runs('', e.cli).map(run => run.profile))], ['op-home']) }]] },
+  { id: 'empty-scope', home: 'new', opencli: '1.8.8', title: '范围里的档案都已经不存在', browser: { ...LOGIN, loginScope: ['removed'] },
+    steps: () => [search('weibo', 'weibo', 'first'), search('zhihu', 'zhihu', 'first'), search('instagram', 'instagram', 'first'), search('asks-home', 'twitter', 'first', { loginScope: ['home'] })],
+    checks: [['M2.8', '搜索停止并说明原因，任何档案（包括默认档案）一次都不调用', e => {
+      for (const k of ['weibo', 'zhihu', 'instagram', 'asks-home']) { seen(e.bad(k), /removed/); assert.ok(e.used(k, 'loginPlan').every(call => call.result.includes('"missing":true'))) }
+      same(e.runs('', e.cli), [])
+    }]] },
+  { id: 'saved-login', home: 'new', opencli: '1.8.8', title: '会写回的登录文件：站点拒绝或临时出错', browser: savedProfiles, steps: savedSteps, checks: savedChecks },
   { id: 'own-platform', home: 'new', opencli: '1.8.8', title: '自有平台和搜索页的判断', browser: {},
     steps: env => [...pubSteps(), ...wikiSteps(env)], checks: [...pubChecks, ...wikiChecks] },
   { id: 'no-profiles', home: 'new', opencli: '1.8.8', title: '回归：没有配置登录档案', browser: {},

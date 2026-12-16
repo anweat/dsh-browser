@@ -7,7 +7,7 @@
 需要 Node 24.22.3 以上（DSH 0.3.0-rc.1 的要求）、npm，并且先 `pnpm run build`（打包用的是 `lib/`）。只支持 macOS 和 Linux。
 
 ```bash
-node test/integration/wsp/run.mjs                       # 全部，约 5 分钟（首次另加下载）
+node test/integration/wsp/run.mjs                       # 全部，约 6 分钟（首次另加下载）
 node test/integration/wsp/run.mjs --only opencli-2,mcp  # 只跑几个场景
 ```
 
@@ -35,10 +35,11 @@ node test/integration/wsp/run.mjs --only opencli-2,mcp  # 只跑几个场景
 | 项 | 场景 | 检查什么 |
 |---|---|---|
 | 1. M1 | `opencli-1.8`、`opencli-2` | M1.1–M1.5：按平台选对 Chrome 档案，`sources.status` 按档案归组，搜索结果更新登录状态，不出现账号名 |
-| 2. M2 | 同上，加 `user-scope` | M2.1–M2.7：范围外的档案一次都不调用；未登录、没连接才换；验证码、风控、限流、超时不换；同站点间隔；标签页保留和释放（M2.6 只在 `opencli-1.8` 里等 30 秒） |
+| 2. M2 | 同上，加 `user-scope`、`empty-scope` | M2.1–M2.8：范围外的档案一次都不调用；未登录、没连接才换；验证码、风控、限流、超时不换；同站点间隔；标签页保留和释放（M2.6 只在 `opencli-1.8` 里等 30 秒）；范围里的档案都不存在时停止，不退回默认档案 |
 | 3. M3a | `opencli-1.8`、`opencli-2` | M3a.1–M3a.4：搜前快速检查不打开页面，登录建议在最前，用不到的平台不提 |
 | 4. M3b | `own-platform`、`cards` | M3b.1–M3b.8：搜索、`read.fetch`、`read.snapshot` 带登录档案；只在允许的域名带登录；`pacedBy`；登录失效；卡片里的状态见 M4.1。另查 `finalUrl` |
 | 5. M4 | `cards` | M4.1–M4.6：两个插件的卡片分组能显示、保存，重开页面和重启宿主后还在 |
+| 登录文件写回 | `saved-login` | `persistState: true` 时，页面带着结果返回 403：文件不变；503：只写新值，不删原有的项；200 作对照 |
 | 6. `searchPage` | `own-platform` | 正常、没结果、要登录、验证码、限流、站点错误、超时 |
 | 7. OpenCLI | `opencli-1.8`、`opencli-2` | 同一组检查在 1.8.8 和 2.1.0 两种输出下都过 |
 | 8. 回归 | `no-profiles`、`no-browser`、`old-browser`、`mcp` | 没配档案、没装浏览器插件、搭配 0.3.2 时照常；普通搜索和读取照常；standalone 入口和搜索插件的 MCP 入口一起用 |

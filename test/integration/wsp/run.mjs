@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { runCards } from './cards.mjs'
-import { LOGIN_COOKIE, startDaemon, startSite } from './fixtures/servers.mjs'
+import { LOGIN_COOKIE, SAVED, startDaemon, startSite } from './fixtures/servers.mjs'
 import { Bench, HERE, REPO, readLines, sleep } from './host.mjs'
 import { runMcp } from './mcp.mjs'
 import { Evidence, SCENARIOS, browserRow, wspRow } from './scenarios.mjs'
@@ -70,11 +70,14 @@ function ensureHome(name) {
 }
 
 const loginFile = path.join(work, 'wiki-login.json')
-const env = { sitePort: site.port, loginFile }
+/** Login files with `persistState: true`, one per host of SAVED. */
+const savedFiles = Object.fromEntries(Object.keys(SAVED).map(host => [host, path.join(work, `${host.split('.')[0]}-login.json`)]))
+const env = { sitePort: site.port, loginFile, savedFiles }
 /** A login for wiki.localhost, and one for another site that the profile does not allow: it must never be sent. */
 function writeLoginFile() {
   const cookie = (name, value, domain) => ({ name, value, domain, path: '/', expires: -1, httpOnly: true, secure: false, sameSite: 'Lax' })
   fs.writeFileSync(loginFile, JSON.stringify({ cookies: [cookie('sid', LOGIN_COOKIE, 'wiki.localhost'), cookie('other', 'must-not-be-sent', 'pub.localhost')], origins: [] }))
+  for (const [host, file] of Object.entries(savedFiles)) fs.writeFileSync(file, JSON.stringify({ cookies: [cookie('sid', LOGIN_COOKIE, host), cookie('keep', 'old', host)], origins: [] }))
 }
 
 /** Boots a headless host with this configuration, runs the steps in it and returns everything that was recorded (undefined = it did not get through). */
@@ -83,8 +86,9 @@ async function runSteps({ id, home, opencli, browser, steps }) {
   writeLoginFile()
   for (const file of [bench.opencliLog, bench.blockedLog]) fs.rmSync(file, { force: true })
   site.hits.length = 0; daemon.calls.length = 0
+  const readFiles = () => Object.fromEntries(Object.entries(savedFiles).map(([host, file]) => [host, fs.readFileSync(file, 'utf8')])), before = readFiles()
   bench.opencli(opencli)
-  bench.configure(home, 'headless', [...browser ? [browserRow(env, browser)] : [], wspRow(env)])
+  bench.configure(home, 'headless', [...browser ? [browserRow(env, typeof browser === 'function' ? browser(env) : browser)] : [], wspRow(env)])
   const file = path.join(work, 'steps.json'), out = path.join(bench.logs, `${id}.json`)
   fs.writeFileSync(file, JSON.stringify(steps)); fs.rmSync(out, { force: true })
   const host = bench.start(home, 'headless', [], { IT_PROBE_STEPS: file, IT_PROBE_OUT: out }, id)
@@ -94,7 +98,7 @@ async function runSteps({ id, home, opencli, browser, steps }) {
   const log = JSON.parse(fs.readFileSync(out, 'utf8')), cli = readLines(bench.opencliLog)
   fs.writeFileSync(out, JSON.stringify({ ...log, cli, hits: site.hits, daemon: daemon.calls, blocked: readLines(bench.blockedLog) }, null, 2))
   if (log.fatal) throw new Error(log.fatal)
-  return new Evidence({ log, cli, hits: [...site.hits], daemon: [...daemon.calls] })
+  return new Evidence({ log, cli, hits: [...site.hits], daemon: [...daemon.calls], files: { before, after: readFiles() } })
 }
 
 async function runScenario(scenario) {

@@ -2,6 +2,8 @@
 import http from 'node:http'
 
 export const LOGIN_COOKIE = 'good'
+/** Hosts with a login file that is written back, and the status they answer with; the page itself always looks right. */
+export const SAVED = { 'fine.localhost': 200, 'deny.localhost': 403, 'down.localhost': 503 }
 
 const page = (res, body, status = 200, headers = {}) => {
   res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', ...headers })
@@ -44,11 +46,17 @@ export async function startSite() {
     }
     if (host === 'pub.localhost') return page(res, article(url.pathname))
 
+    // Sites whose login file may be written back. Every page hands out a new cookie and takes one away; a refusal hands out an anonymous login.
+    if (SAVED[host]) {
+      const change = ['theme=new; Max-Age=86400', 'keep=; Max-Age=0', ...SAVED[host] === 403 ? ['sid=anonymous; Max-Age=86400'] : []]
+      return page(res, url.pathname === '/search' ? results(query) : article(url.pathname), SAVED[host], { 'set-cookie': change })
+    }
+
     // The site that needs a login (own platform `wiki`).
     if (url.pathname === '/login') return page(res, LOGIN)
     if (!login) { res.writeHead(302, { location: '/login' }); return res.end() }
     if (url.pathname === '/limited') return page(res, '<p>Too Many Requests</p>', 429, { 'retry-after': '1' })
-    if (url.pathname === '/leave') { res.writeHead(302, { location: `http://pub.localhost:${server.port}/landing` }); return res.end() }
+    if (url.pathname === '/leave') { res.writeHead(302, { location: `http://pub.localhost:${server.port}/landing?ticket=one-time#part` }); return res.end() }
     if (url.pathname === '/search') return page(res, results(query))
     if (url.pathname === '/api/search') {
       res.writeHead(200, { 'content-type': 'application/json' })
