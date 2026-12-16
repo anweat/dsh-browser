@@ -4,7 +4,7 @@ export declare const zh: {
     readonly groupLoginSub: "平台搜索用哪个 Chrome profile 里的登录；连接状态与最近一次结果";
     readonly loginProfiles: "OpenCLI 登录 profile";
     readonly loginProfilesHint: "一个 profile 对应一个装了 Browser Bridge 扩展的 Chrome profile，并列出它已登录的平台。";
-    readonly loginProfilesHelp: "平台搜索（Web Search Pro）会按平台选 profile：只有一个 profile 列了该平台就用它；列了该平台的有多个就用默认 profile（不在其中则取名称排第一的）；都没列就用默认 profile。留空 = 不启用，行为和以前完全一样。这里只记 OpenCLI 的 profile 名，登录留在你的 Chrome 里；与上面“登录与权限”里的 storageState 登录 profile 是两回事。";
+    readonly loginProfilesHelp: "平台搜索（Web Search Pro）会按平台选 profile：只有一个 profile 列了该平台就用它；列了该平台的有多个就用默认 profile（不在其中则取名称排第一的）；都没列就用默认 profile。留空 = 不选 profile；搜索间隔和保留标签页仍对 OpenCLI 的默认 profile 生效。这里只记 OpenCLI 的 profile 名，登录留在你的 Chrome 里；与上面“登录与权限”里的 storageState 登录 profile 是两回事。";
     readonly loginProfilesEmpty: "还没有 OpenCLI 登录 profile。";
     readonly loginAdd: "新增 profile";
     readonly loginEdit: "编辑 OpenCLI 登录 profile";
@@ -85,7 +85,7 @@ export declare const zh: {
     readonly strategyNoRisk: "遇到验证码、风控、限流时不会换下一个 profile。";
     readonly loginScope: "默认范围";
     readonly loginScopeHint: "搜索只在这些 profile 里选；留空 = 不限定。";
-    readonly loginScopeHelp: "你在这里设了范围，模型传来的范围超出它的部分会被忽略；没设时才用模型给的范围。范围外的 profile 一次都不会用。";
+    readonly loginScopeHelp: "你在这里设了范围，模型传来的范围超出它的部分会被忽略；没设时才用模型给的范围。范围外的 profile 一次都不会用；范围里的 profile 都不存在时搜索停止，不会退回默认。";
     readonly loginScopeLine: "你设的范围：";
     readonly loginScopeNone: "不限定";
     readonly siteRates: "搜索间隔";

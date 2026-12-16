@@ -36,12 +36,21 @@ export declare class UsageGovernor {
     private acquireGlobal;
     private releaseGlobal;
     private acquireHost;
-    /** `skipHost`: the caller paces this host itself, so only the global concurrency slot is taken (no per-host delay, burst or cooldown). */
+    /**
+     * `skipHost`: the caller paces this host itself, so only the global concurrency slot is taken (no per-host delay, burst or cooldown).
+     * `leadsTo`: an address on another host this one is known to redirect to, whose cooldown is waited for as well.
+     */
     run<T>(url: string, operation: () => Promise<T>, signal?: AbortSignal, opts?: {
         skipHost?: boolean;
+        leadsTo?: string;
     }): Promise<T>;
     /** How long the next navigation to this host will be held because of an earlier 429 / 502 / 503 / 504 (read-only; 0 when it is not). */
     cooldownRemainingMs(url: string): number;
+    /**
+     * Record the answer of a request that was made to `url` and ended at `landed`: the status is that of the host that
+     * gave it. A host on the way only answered with a redirect, which is a normal answer.
+     */
+    noteLanding(url: string, landed: string | undefined, status: number, retryAfterMs?: number): void;
     /** Record server pressure. Returns the applied host cooldown in milliseconds. */
     noteResponse(url: string, status: number, retryAfterMs?: number): number;
     snapshot(): {

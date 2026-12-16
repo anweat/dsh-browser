@@ -32,6 +32,8 @@ export interface StorageState {
     origins: StorageOrigin[];
     /** Set on a context's state that was read with its IndexedDB. Without it, databases that are missing here say nothing about the file's. */
     databasesRead?: boolean;
+    /** Set when this state is that of a failed operation: a database only replaces the file's when it still holds every record the file has by then. */
+    keepRecords?: boolean;
 }
 /** `kept`: the context had no usable cookie left, or the merge would have left none, so the file's cookies were kept. */
 export type WriteBackOutcome = 'written' | 'unchanged' | 'kept';
@@ -60,6 +62,7 @@ export interface StateDelta {
         entries: Change<string>[];
         databases: Change<unknown>[];
     }[];
+    keepRecords?: boolean;
 }
 /** Cookie identity: name, domain, path and partition. The leading dot of a domain matters (host-only vs domain cookie). */
 export declare function cookieKey(cookie: StorageCookie): string;
@@ -98,6 +101,12 @@ export declare function applyDelta(file: Record<string, unknown> | undefined, de
  * and updated here, in one step with the write: nothing can run between the two.
  */
 export declare function writeBackState(file: string, domains: readonly string[], baseline: StorageState, current: StorageState, turn?: SaveTurn): WriteBackOutcome;
+export declare const databaseName: (database: unknown) => string;
+/**
+ * Whether `after` may lack a record that `before` has. Goes by the records' keys: a deleted record and a new one leave
+ * the count as it was. A record whose key cannot be told counts as lost, unless the same record is there unchanged.
+ */
+export declare function lostRecords(before: unknown, after: unknown): boolean;
 /**
  * {@link writeBackState}, retried for up to two seconds on Windows while the file is busy. Each try merges into the file
  * as it is then, after `check`, which throws when the save is no longer wanted.

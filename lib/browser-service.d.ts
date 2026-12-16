@@ -50,7 +50,7 @@ export interface RenderResult {
     text: string;
     html: string;
     usedRule?: string;
-    /** The HTTP status of the page that was loaded (an error page is returned, not thrown). Only present for a call honored as `pacedBy: 'caller'`, so the usual result shape is unchanged. */
+    /** The HTTP status that ended the navigation: after redirects that of the host they led to, which need not be the one that was asked; a page that moved on by script afterwards (`finalUrl`) does not change it. An error page is returned, not thrown. Only present for a call honored as `pacedBy: 'caller'`, so the usual result shape is unchanged. */
     status?: number;
     /** See {@link landedUrl}. */
     finalUrl?: string;
@@ -64,13 +64,6 @@ export interface SnapshotResult {
     /** See {@link landedUrl}. */
     finalUrl?: string;
 }
-/**
- * Where a page was when it was read: after HTTP redirects and after the page's own scripts moved it. Only http(s), without a
- * user name or password; the query and the fragment are kept. Undefined when it cannot be told; never throws.
- */
-export declare function landedUrl(page: {
-    url?: () => string;
-}): string | undefined;
 export type { PlatformSpec, SearchItem, SearchPageState, SearchPageResult } from './search-signals.ts';
 export interface InteractiveState {
     url: string;
@@ -587,10 +580,16 @@ export declare class BrowserService {
     /** The page of a one-off context. */
     private firstPage;
     /**
-     * Note what the site answered a one-off operation, which decides what {@link save} writes. Without a note the
-     * operation did not finish. Whether the page is a login or captcha wall is only read when there is a login to lose.
+     * Note every answer the site gives a one-off operation, the moment it arrives: also those of navigations that the page,
+     * a script or a recipe step starts, and whatever becomes of the operation afterwards. What counts is the main document
+     * of the operation's own page, and of a popup when the login covers its host (a popup elsewhere says nothing about it).
      */
-    private noteAnswer;
+    private watchAnswers;
+    /**
+     * The last look of a one-off operation that ran to its end: where the page is, and whether it is a login or captcha wall
+     * (only read when there is a login to lose). An operation that does not get here was broken off.
+     */
+    private finishAnswer;
     /**
      * End a context, once: save the login state if it holds one (see {@link save}), then close it. A failed save rejects, so
      * it is never reported as success; the context is closed all the same.
@@ -600,7 +599,7 @@ export declare class BrowserService {
      * Merge what a `persistState` context changed into the state file (see auth-state.ts). A failure leaves the file as it
      * was. Settles when the state is saved, which is all that other openings and `close()` have to wait for.
      *
-     * For a one-off operation the site's answer decides (see {@link AnswerNote}): refused, nothing is written; a temporary
+     * For a one-off operation the site's answer decides (see {@link AnswerRecord}): refused, nothing is written; a temporary
      * failure, only new values are; a login or captcha page that took cookies away counts as refused.
      *
      * Each save has its own lease: once `close()` has given it up and said so, it must not write, retry or report.
@@ -659,7 +658,8 @@ export declare class BrowserService {
      * that applies and where it came from, and whether warm tabs are on. Async, with a budget: when the connection state is
      * not cached (or older than 5 s) it awaits one shared daemon read for at most 800 ms, then falls back to the cache
      * (at most two minutes old), else unknown (nothing skipped).
-     * Unknown profile ids in `scope`, and ids outside the user's `loginScope`, are ignored (see `scope.ignored`).
+     * Unknown profile ids in `scope`, and ids outside the user's `loginScope`, are ignored (see `scope.ignored`). When no
+     * profile of the scope in effect exists, the one candidate is marked `missing` and `skip`: nothing may be searched with.
      */
     loginPlan(input: {
         platform: string;
@@ -726,7 +726,7 @@ export declare class BrowserService {
         allowedDomains: string[];
         hasStorageState: boolean;
     } | undefined;
-    /** The card's "open login page" button, reached only through {@link CARD_OPEN_LOGIN}: not a service method for other plugins and not an agent action. */
+    /** The card's "open login page" button, under {@link CARD_OPEN_LOGIN}: no agent action and no named method. That keeps it out of the model's reach; it does not stop another plugin of this process that goes looking for it. */
     [CARD_OPEN_LOGIN](input: {
         profile: string;
         platform: string;
@@ -789,7 +789,7 @@ export declare class BrowserService {
      */
     private ensureActivePage;
     private ensurePage;
-    /** Navigate a session's page and let it settle, rule steps included; the main document's status. `landed` runs before any rule does. */
+    /** Navigate a session's page and let it settle, rule steps included. `landed` runs before any rule does. */
     private load;
     /**
      * {@link ensureActivePage} plus what it had to do to the session's context. `context` carries the per-call creation

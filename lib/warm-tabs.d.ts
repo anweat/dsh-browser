@@ -3,6 +3,10 @@
  * search on that site starts at once. A tab that nobody uses for a while is closed again: after `idleSeconds` without
  * a turn the daemon is asked to `close-window` for the session `site:<site>` of that Chrome profile.
  *
+ * Which Chrome profile that is gets fixed when the tab is used: a login profile that is pointed at another one, or
+ * removed, meanwhile must neither close a tab there nor leave this one open. So a tab is known by its contextId, and
+ * two login profiles that share a Chrome profile share its tab.
+ *
  * Failures are logged and never thrown. A session with a turn in progress, or one that
  * started while a release was being prepared, is never released by the idle timer.
  * @module dsh-browser/warm-tabs
@@ -30,28 +34,32 @@ export interface WarmTabsOptions {
     /** Whether OpenCLI is on: checked again when the release is about to be sent. */
     opencliOn: () => boolean;
     idleSeconds: () => number;
-    /** The contextId of a login profile, when it can be told (read when the release is sent). */
-    contextOf: (profile: string) => Promise<string | undefined> | string | undefined;
-    /** Whether the login profile is still configured: without it, the release would go to OpenCLI's default profile. */
+    /** The contextId a login profile stands for now, without waiting. Undefined only for OpenCLI's default Chrome profile, when nothing tells which one that is yet. */
+    contextOf: (profile: string) => string | undefined;
+    /** The same for the default Chrome profile, asked after a turn (the daemon runs by then). Undefined when it still cannot be told. */
+    defaultContext: () => Promise<string | undefined>;
+    /** Whether a login profile is configured when its turn starts: the tab of an unknown one could only be taken for the default's. */
     known: (profile: string) => boolean;
     siteName?: (platform: string) => string;
     log?: (message: string) => void;
 }
 export declare class WarmTabs {
     private readonly options;
-    private readonly entries;
+    private readonly tabs;
+    /** The tab each running turn uses. */
+    private readonly running;
     private readonly clock;
     private seq;
     constructor(options: WarmTabsOptions);
     private key;
-    /** A turn began: the session is in use, so its idle timer stops. */
+    private stopTimer;
+    /** A turn began: the tab is in use, so its idle timer stops. */
     started(profile: string, platform: string): void;
     /** A turn ended: the idle timer starts over. */
     ended(profile: string, platform: string): void;
     private idle;
-    /** Release every session that was used (the service is closing). */
+    /** Release every tab that was used (the service is closing). */
     releaseAll(): Promise<void>;
-    /** `taken`: whether a new turn has the session again, asked right before the command is sent. */
     private release;
     /** Stop all idle timers without releasing anything. */
     dispose(): void;

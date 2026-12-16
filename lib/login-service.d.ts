@@ -73,7 +73,8 @@ export interface LoginProbeResult {
 /** What the card's "open login page" button gets back. */
 export interface LoginOpenResult {
     ok: boolean;
-    result: 'login_complete' | 'opened' | 'timeout' | 'not_connected' | 'unsupported' | 'busy' | 'refused' | 'error';
+    /** `needs_login`: there are cookies, but the site says nobody is logged in; the window stays open. */
+    result: 'login_complete' | 'needs_login' | 'opened' | 'timeout' | 'not_connected' | 'unsupported' | 'busy' | 'refused' | 'error';
     /** In Chinese, for the card. */
     message: string;
     /** For `unsupported` and `refused`: the address to open by hand, when there is one. */
@@ -186,7 +187,7 @@ export declare class LoginService {
      *
      * While the person logs in it asks the quick check (`auth status`, through the governed path, no row written) every
      * 3 seconds, up to 5 minutes. Cookies present: the `whoami` check confirms it and records the row, then the window is
-     * released. A site with no quick check is not polled: the window stays for the person (`opened`) until `close()`.
+     * released; if it says nobody is logged in, that is the answer and the window stays. A site with no quick check is not polled: the window stays for the person (`opened`) until `close()`.
      * Only the card calls this. It does not hold a usage-governor slot while waiting (each quick check takes one briefly),
      * and one login at a time per profile is allowed.
      */
@@ -210,6 +211,9 @@ export declare class LoginService {
     private sleep;
     /** One daemon read (the 5 s cache and the in-flight read are shared), given up on after the plan budget. */
     private freshDaemon;
+    /** The daemon's last answer, unless it is too old to go by. */
+    private recentDaemon;
+    private aliasFile;
     private warm;
     private siteTurns;
     /** Wait for this profile's turn on this platform (one at a time, spaced); `release()` it when the search is done. */

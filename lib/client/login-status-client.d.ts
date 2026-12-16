@@ -37,7 +37,7 @@ export interface LoginProfileViewRow {
  */
 export interface LoginOpenAnswer {
     ok: boolean;
-    result?: 'login_complete' | 'opened' | 'timeout' | 'not_connected' | 'unsupported' | 'busy' | 'refused' | 'error' | (string & {});
+    result?: 'login_complete' | 'needs_login' | 'opened' | 'timeout' | 'not_connected' | 'unsupported' | 'busy' | 'refused' | 'error' | (string & {});
     message: string;
     loginUrl?: string;
 }

@@ -146,7 +146,7 @@ export declare class ActionUnavailableError extends Error {
     readonly hint?: string | undefined;
     constructor(message: string, hint?: string | undefined);
 }
-export declare const ERROR_CODES: readonly ["INVALID_ARGS", "UNKNOWN_ACTION", "CAPABILITY_UNAVAILABLE", "POLICY_DENIED", "LOCATOR_NOT_FOUND", "LOCATOR_AMBIGUOUS", "NOT_ACTIONABLE", "TARGET_CLOSED", "TARGET_STALE", "DEADLINE", "CANCELLED", "NOT_FOUND", "ACTION_FAILED", "VALIDATION_FAILED", "OUTCOME_UNKNOWN", "INVALID_RECIPE", "VALIDATION_MISSING"];
+export declare const ERROR_CODES: readonly ["INVALID_ARGS", "UNKNOWN_ACTION", "CAPABILITY_UNAVAILABLE", "POLICY_DENIED", "LOCATOR_NOT_FOUND", "LOCATOR_AMBIGUOUS", "NOT_ACTIONABLE", "TARGET_CLOSED", "TARGET_STALE", "DEADLINE", "CANCELLED", "NOT_FOUND", "ACTION_FAILED", "RATE_LIMITED", "VALIDATION_FAILED", "OUTCOME_UNKNOWN", "INVALID_RECIPE", "VALIDATION_MISSING"];
 export type ErrorCode = typeof ERROR_CODES[number];
 export type ExecutionStatus = 'completed' | 'failed' | 'cancelled' | 'outcome_unknown';
 export interface ActionErrorBody {

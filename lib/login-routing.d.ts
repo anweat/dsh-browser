@@ -28,6 +28,8 @@ export interface ResolvedLoginRouting {
     strategies: Record<string, LoginStrategy>;
     /** The user's default scope (profile ids that exist); empty = none. */
     scope: string[];
+    /** The ids of a `loginScope` in which not one profile exists. That is a limit nothing meets, not the absence of one. */
+    missingScope?: string[];
     rates: Record<string, SiteRate>;
     warm: WarmTabsConfig;
     warnings: string[];
@@ -64,6 +66,8 @@ export interface LoginPlanCandidate {
         reason: 'disconnected' | 'needs_login';
         since?: string;
     };
+    /** Stands for a scope in which no profile exists: always skipped, and the only candidate. Nothing may be searched with. */
+    missing?: true;
     /** The caller should run `loginProbe` for this candidate before searching (never set together with `skip`). */
     probe?: true;
 }

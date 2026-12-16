@@ -29,9 +29,9 @@ export interface SearchPageResult {
     /** Only `ok` has items; same shape as `searchResults`. */
     items: SearchItem[];
     tookMs: number;
-    /** HTTP status of the main document. */
+    /** HTTP status that ended the navigation: after redirects that of the host they led to, which need not be the one that was asked. */
     status?: number;
-    /** Final URL without query and hash. */
+    /** See {@link landedUrl}. */
     finalUrl?: string;
     /** One English sentence naming the basis. Never holds cookies, tokens or page text. */
     detail?: string;
@@ -91,8 +91,15 @@ export declare function signalsArg(spec: PlatformSpec): Record<string, unknown>;
 export declare function signalsExpression(spec: PlatformSpec): string;
 /** Whatever came back from the page, made safe to judge. */
 export declare function normalizeSample(raw: unknown): SearchSample | undefined;
-/** An address without its query and hash. */
-export declare function stripUrl(url: string): string | undefined;
+/**
+ * Where a page was when it was read (`finalUrl` of render, snapshot and searchPage): after HTTP redirects and after the
+ * page's own scripts moved it. Only protocol, host, port and path: a user name, a password, the query and the fragment
+ * can hold secrets and are left out, so it tells which site and page it was and is no address to open again. Undefined
+ * for anything but http(s) and when it cannot be told; never throws.
+ */
+export declare function landedUrl(page: {
+    url?: () => string;
+}): string | undefined;
 export interface Verdict {
     state: Exclude<SearchPageState, 'network' | 'timeout'>;
     detail: string;
