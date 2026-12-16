@@ -21,11 +21,12 @@
 - **冲突**：两边都收到同一个 cookie 的新值时，后关闭的为准；先关闭的那个保存得慢、落在后面时也一样。先后按每个 cookie、每个 localStorage 键分别判断（删除也算），所以它只让出后关闭的会话真正改过的那几项，其余照常写入。删除、以及只更新有效期的变化，只在文件里仍是本 context 载入时的那个值时才生效；别的会话已经换掉或删掉它时，以文件里的为准，不会把旧值或已删的写回来。合并按单个 cookie 进行，不会识别账号：两个会话用同一个 profile 登录不同账号，得到的是混合状态，请分成两个 profile。
 - **profile 域名之外**的 cookie 不写入；文件里原有的其他域名和过期条目原样保留。
 - **IndexedDB 也保存**（给 token 放在 IndexedDB 里的站点用），按数据库合并：本 context 改过的整库写入，没改过的保留文件里的。总量超过 5 MiB、或某个库无法序列化时，这一次不采集 IndexedDB，文件里原有的库不动，cookie 和 localStorage 照常保存。
-- **一次性操作按状态文件排队**：render、snapshot、平台搜索、脚本、隔离配方和爬取用同一个 `persistState` 文件时依次执行，后一个载入的是前一个保存的结果。否则同一个一次性 token 会被用两次，有的站点会因此注销整个登录。两个 profile 用不同写法指向同一个文件也算同一个。最多等 60 秒，超时报 `RATE_LIMITED`；取消或超时只退出自己的位置。只读 profile 和不用 profile 的调用不排队。
-- **一次性操作看站点的应答决定写什么**：
-  - 登录没被接受（状态 401、403；搜索页判为 `needs_login`、`captcha`、`blocked`；或页面是登录、验证码页而且 context 丢了 cookie）：什么都不写，`writeBack` 记 `skipped` 和原因。
-  - 临时故障（状态 429、5xx；搜索页判为 `rate_limited`、`site_error`、`network`、`timeout`；或操作中途失败、被取消）：新增和换发的值照常写入，丢掉的 cookie 不从文件里删。站点可能在出错之前已经换发了 token，这时旧的已经作废。
-  - 交互会话（`target.open` 等）不分这两类，照上面的规则保存。
+- **一次性操作按状态文件排队**：render、snapshot、平台搜索、脚本和隔离配方用同一个 `persistState` 文件时依次执行（爬取不带任何登录，不参加），后一个载入的是前一个保存的结果。否则同一个一次性 token 会被用两次，有的站点会因此注销整个登录。两个 profile 用不同写法指向同一个文件也算同一个。最多等 60 秒，超时报错，错误的 `code` 是 `RATE_LIMITED`，什么都没执行；取消或超时只退出自己的位置。只读 profile 和不用 profile 的调用不排队。
+- **一次性操作看站点的应答决定写什么**。每次主文档应答到达时就记下来，包括脚本、配方步骤和页面自己发起的跳转；几次应答不一致时取最严格的，后面的正常页面、页面上有结果、操作随后失败或被取消，都不会放宽它：
+  - 登录没被接受：什么都不写，`writeBack` 记 `skipped` 和原因。包括状态 401、403；搜索页判为 `needs_login`、`captcha`、`blocked`；页面被带到了登录地址（路径或主机名像 `/login`、`/signin`、`passport.` 这类，而你请求的不是登录地址）并停在那里；页面是登录或验证码页，而且 context 丢了 cookie。
+  - 临时故障：状态 429、5xx；搜索页判为 `rate_limited`、`site_error`、`network`、`timeout`；操作中途失败、被取消，或隔离配方没有跑完。新增和换发的值照常写入，丢掉的 cookie 不从文件里删。站点可能在出错之前已经换发了 token，这时旧的已经作废。IndexedDB 的库按记录的键核对，文件里的旧记录都还在才换成新的；少了一条，或者认不出键，就保留文件里的库。
+  - 其他情况照上面的规则保存。**页面上只是有登录框、没有丢 cookie 时按正常应答处理**，站点若在这种页面上把登录 cookie 换成匿名值，会被写入，上一版在 `.bak` 里。被带到登录页、在那里登录成功又回到站点的配方，会保存新的登录。
+  - 弹出窗口的应答只在登录档案覆盖它的主机时才算。交互会话（`target.open`、`target.download` 等）不分这几类，照上面的规则保存。
 - **空态保护**：文件里还有可用的 cookie（未过期、值非空）时，下面两种情况保留文件里的全部 cookie：正在关闭的 context 一个可用的都不剩；或者合并完文件里一个都不剩（例如两个会话各删了一部分）。这时 localStorage 也只加入文件里还没有的键，不删除、不改写已有的，因为退出登录往往会同时清掉它们。因此在页面上退出登录不会清掉保存的登录态；**要真正清除，请删除状态文件和它的 `.bak`**（先关掉正在用它的会话）。站点退出时若还留着统计类 cookie，就不算空态，退出会照常写入，这时靠备份找回。
 - **备份**：内容有变化时，原文件存成 `<状态文件>.bak`（只留上一版，权限与主文件同为 `0600`）。恢复就是把 `.bak` 复制回去。主文件和备份要么都换，要么都不动：主文件换不掉时，原来的备份不受影响；备份换不掉时，主文件退回原样。只有连退回也失败，才会在旁边留下一个 `.bak.tmp-…` 文件，里面是上一版。
 - **格式检查**：文件不是合法 JSON，或者 `cookies`、`origins` 等字段写了但类型不对（包括 `null`）时，载入和回写都会拒绝，文件和备份都不动。
@@ -72,11 +73,11 @@ web-search-pro 之类的调用方可用 `browser.searchPage(url, spec, opts)`，
 | `network` / `timeout` | 连不上 / 导航没在时限内完成 |
 | `contract_drift` | 页面上有列表，但 `spec` 的选择器读不到 |
 
-判决是几个信号之间的**竞争**，不是固定睡眠：约每 150 ms 读一次页面；有结果且连续两次数量相同就是 `ok`，结果永远优先（哪怕同时有登录框）；验证码、登录、明确的“没有结果”要连续出现 1.2 秒才算数；`contract_drift` 至少 4 秒后、DOM 节点数 1 秒没变才判，导航、页脚、侧栏里的链接不算列表；到总时限（默认 12 秒，`opts.timeoutMs`）仍无信号就是 `empty_unconfirmed`。页面信号只看**可见**元素（隐藏的密码框不是登录信号），页头里的“登录”二字也不是。`PlatformSpec` 可选带 `emptySelector` / `loginSelector` / `captchaSelector`，站点自己的标记优先于通用判断。`detail` 是一句英文依据，不含 cookie、token 或页面正文；`finalUrl` 只有协议、主机、端口和路径（见[服务接口](service-and-sessions.md)）。
+判决是几个信号之间的**竞争**，不是固定睡眠：约每 150 ms 读一次页面；有结果且连续两次数量相同就是 `ok`，结果永远优先（哪怕同时有登录框）；验证码、登录、明确的“没有结果”要连续出现 1.2 秒才算数；`contract_drift` 至少 4 秒后、DOM 节点数 1 秒没变才判，导航、页脚、侧栏里的链接不算列表；到总时限（默认 12 秒，`opts.timeoutMs`）仍无信号就是 `empty_unconfirmed`，有结果但数量一直在变就按当时读到的给 `ok`。`state` 以结果优先，和是否保存登录态是两回事：403 页面上有结果时 `state` 是 `ok`，登录文件仍然不写（见[上文](#persiststate-怎么回写)）。页面信号只看**可见**元素（隐藏的密码框不是登录信号），页头里的“登录”二字也不是。`PlatformSpec` 可选带 `emptySelector` / `loginSelector` / `captchaSelector`，站点自己的标记优先于通用判断。`detail` 是一句英文依据，不含 cookie、token 或页面正文；`finalUrl` 只有协议、主机、端口和路径（见[服务接口](service-and-sessions.md)）。
 
 补充规则：总时限（`opts.timeoutMs`）从**导航结束后**起算，用量限流器让导航等待的时间不计入；导航本身另有上限。限流器因更早的 429 / 5xx 要把这个主机再压住比 `timeoutMs` 更久时，`searchPage` 立即返回 `rate_limited`（`detail` 写明剩余冷却），不去睡；`searchResults` 仍然等待。除 401 / 403 / 429 外，主文档状态 ≥ 400（404、410……）一律按 `site_error` 处理，排在“没有结果”之前。“人机验证”只认真正的验证措辞（滑块、拼图、“Verifying you are human”、Cloudflare 挑战页）；“验证码登录 / 获取验证码 / 请输入验证码”是短信登录，判 `needs_login`，名字里带 captcha 的输入框和按钮也不算验证码。“共找到 0 条结果”这类计数算 `empty`。文字信号只读页面自己的正文（去掉 header / nav / footer / aside），页头链接或页脚一行字不会决定结论。
 
-取消（`signal`）和配置错误（未知 profile、域名不允许）照旧抛出，站点与网络造成的失败一律是状态。`searchResults` 现在建在 `searchPage` 之上，公开行为不变：返回条目（没有就是空数组），`network` / `timeout` 仍抛 `browser platform search failed for …`；规则包步骤、`opts.waitMs`、`opts.cookies`、20 条上限、条数不足时滚动一次都保留。
+取消（`signal`）和配置错误（未知 profile、域名不允许）照旧抛出，站点与网络造成的失败一律是状态。`searchResults` 现在建在 `searchPage` 之上，签名和返回形状不变：返回条目（没有就是空数组），`network` / `timeout` 仍抛 `browser platform search failed for …`；规则包步骤、`opts.waitMs`、`opts.cookies`、20 条上限都保留。**等待方式变了**：以前固定等网络空闲（最多 8 秒）、滚动一次、再等 0.8 秒后读一次；现在按上面的判断轮询，数量稳定就返回，只在条数不足时滚动一次。结果分批出现、中间停顿较长的页面，可能比以前少拿几条；出现得晚的页面则能等到总时限。
 
 ## OpenCLI 的安装与查找
 
@@ -150,7 +151,7 @@ opencli doctor
 
 ## OpenCLI 登录 profile
 
-可选。OpenCLI 通过 Browser Bridge 扩展驱动你的 Chrome，每个装了扩展的 Chrome profile 就是一个 OpenCLI profile（有 contextId，可起别名）。配置 `loginProfiles` 后，平台搜索（Web Search Pro）可以按平台选择在哪个 Chrome profile 里跑，而不是总用 OpenCLI 的默认 profile。`loginProfiles` 和 `defaultLoginProfile` 都为空时功能关闭，所有行为与以前完全一样。它与 `authProfiles`（Playwright storageState 文件）是两回事：这里只记 OpenCLI 的 profile 名，登录留在你的 Chrome 里。
+可选。OpenCLI 通过 Browser Bridge 扩展驱动你的 Chrome，每个装了扩展的 Chrome profile 就是一个 OpenCLI profile（有 contextId，可起别名）。配置 `loginProfiles` 后，平台搜索（Web Search Pro）可以按平台选择在哪个 Chrome profile 里跑，而不是总用 OpenCLI 的默认 profile。`loginProfiles` 和 `defaultLoginProfile` 都为空时，不选 profile，也没有状态和检查；**仍然生效的**有：同一站点的搜索间隔和保留标签页（对 OpenCLI 的默认 profile，见下面的 `siteRates`、`warmTabs`）、`loginHelp` 的登录地址、自有平台在登录文件名下的状态（`auth:`），以及和登录 profile 无关的变化（见 [CHANGELOG](../../CHANGELOG.md)）。它与 `authProfiles`（Playwright storageState 文件）是两回事：这里只记 OpenCLI 的 profile 名，登录留在你的 Chrome 里。
 
 每个 profile 有显示名、可选的 `opencliProfile`（别名或 contextId，传给 `opencli --profile`）和已登录的平台列表。给平台选 profile 的规则（`browser.loginProfileFor({ platform })`）：只有一个 profile 列了该平台就用它；有多个就用默认 profile（不在其中则取名称排第一的）；都没列就用默认 profile；没配任何 profile 则没有结果。写错的条目会被丢弃并出现在“需要注意”的配置警告里，不会让插件起不来。
 
@@ -160,23 +161,23 @@ opencli doctor
 
 ### 策略、范围、限频与保留标签页（M2）
 
-四个可选设置，都在设置卡片的同一个分组里改。都不写时，行为与上面一样。
+四个可选设置，都在设置卡片的同一个分组里改。都不写时按上面的规则选 profile，`siteRates` 和 `warmTabs` 用默认值。
 
 - **`loginStrategies`**：`{ <平台>: { mode: 'fixed' | 'failover', profiles: [名称…] } }`（1–8 个已有的 profile 名称，不存在的名称被丢弃并警告）。`fixed` 只用列出的第一个；`failover` 按顺序试。没写策略的平台照上面的规则选一个 profile。**遇到验证码、风控或限流时不会换下一个 profile**：这样换账号等于绕开站点的保护，不做。只有 profile 没连接、或者没登录，才换下一个；换的动作由调用方（Web Search Pro）按 `loginPlan` 执行，本插件不替它换。目前只管搜索。
-- **`loginScope`**：你设的默认范围（profile 名称列表，留空 = 不限定）。你设了它，就只在其中选 profile：策略里落在范围内的排在前面，范围内没有策略命中时按范围里的顺序（`fixed` 和没写策略的平台只取第一个）；范围外的 profile 一次都不会出现在计划里。模型传来的范围超出你的范围时，超出的部分被忽略并附说明；你没设时才用模型给的范围（不存在的名称同样被忽略）。
+- **`loginScope`**：你设的默认范围（profile 名称列表，留空 = 不限定）。你设了它，就只在其中选 profile：策略里落在范围内的排在前面，范围内没有策略命中时按范围里的顺序（`fixed` 和没写策略的平台只取第一个）；范围外的 profile 一次都不会出现在计划里。模型传来的范围超出你的范围时，超出的部分被忽略并附说明；你没设时才用模型给的范围。不存在的名称被忽略；**一个存在的都没有时，这次搜索停止**，不会退回默认 profile：计划里只有一个带 `missing: true` 和 `skip` 的候选，搜索报错并说明范围里的 profile 不存在。
 - **`siteRates`**：`{ <平台>: { minIntervalMs, maxIntervalMs? } }`，毫秒，0–600000，最大不能小于最小，省略最大就等于最小。同一个 profile 搜同一站点时，**两次开始之间**至少隔这么久（在最小和最大之间随机取）。没写的平台默认 2000–4000；0 和 0 表示这个平台不限。排队等超过 60 秒会报 `SITE_BUSY`。
-- **`warmTabs`**：`{ enabled（默认开）, idleSeconds（30–3600，默认 300） }`。搜索时用 OpenCLI 的 `--site-session persistent` 保留该站点的标签页；一个 profile×站点空闲超过 `idleSeconds`，就向 OpenCLI daemon 发 `close-window` 释放 `site:<站点>` 会话（带上该 profile 的 contextId，查不到就不带）。正在搜索的会话不会被释放；插件关闭时全部释放；释放失败只记日志，不报错。OpenCLI 关闭或 `enabled` 为 false 时不发。
-  **没配登录 profile 的平台也适用**：没有任何 profile 服务这个平台、也没限定范围时，`loginPlan` 给出一个隐含候选 `{ id: '@default', label: 'OpenCLI 默认', implicit: true }`（不带 `--profile`，用 OpenCLI 自己的默认 Chrome profile）。调用方照常用它取 `siteTurn`，于是保留标签页、站点间隔和空闲释放都照样生效；释放时 contextId 按 OpenCLI 默认 profile 查，查不到就不带，由 daemon 用默认。`@default` 只用于这三件事：不会被 `loginProbe`、`loginCheck`、`loginHelp`、`openLogin` 接受，不写状态行，也不出现在 `loginProfiles()` 里。限定了范围（`loginScope` 或模型给的范围）却没有匹配时不给隐含候选。macOS 上的发现：OpenCLI 扩展每次新建自动化窗口都会抢前台，复用已有窗口则不抢；一次性标签页还会让标签页不停开关。所以建议把自动化窗口最小化而不是关掉，让保留的标签页复用它。
+- **`warmTabs`**：`{ enabled（默认开）, idleSeconds（30–3600，默认 300） }`。搜索时用 OpenCLI 的 `--site-session persistent` 保留该站点的标签页；一个 profile×站点空闲超过 `idleSeconds`，就向 OpenCLI daemon 发 `close-window` 释放 `site:<站点>` 会话（带上打开它时的 contextId：之后改了 `loginProfiles` 或别名，仍在原来的 Chrome profile 里释放；默认 profile 查不到时不带）。正在搜索的会话不会被释放；插件关闭时全部释放；释放失败只记日志，不报错。OpenCLI 关闭或 `enabled` 为 false 时不发。
+  **没配登录 profile 的平台也适用**：没有任何 profile 服务这个平台、也没限定范围时，`loginPlan` 给出一个隐含候选 `{ id: '@default', label: 'OpenCLI 默认', implicit: true }`（不带 `--profile`，用 OpenCLI 自己的默认 Chrome profile）。调用方照常用它取 `siteTurn`，于是保留标签页、站点间隔和空闲释放都照样生效；contextId 按使用时的 OpenCLI 默认 profile 查，查不到就不带，由 daemon 用默认。`@default` 只用于这三件事：不会被 `loginProbe`、`loginCheck`、`loginHelp`、`openLogin` 接受，不写状态行，也不出现在 `loginProfiles()` 里。限定了范围（`loginScope` 或模型给的范围）时不给隐含候选。macOS 上的发现：OpenCLI 扩展每次新建自动化窗口都会抢前台，复用已有窗口则不抢；一次性标签页还会让标签页不停开关。所以建议把自动化窗口最小化而不是关掉，让保留的标签页复用它。
 
 ### 搜前快速检查、登录帮助与“打开登录页”（M3a）
 
 - **快速检查 `browser.loginProbe({ profile, platform, signal? })`**：运行 `opencli [--profile X] auth status --site <站点> -f json --timeout 8`（走统一限流，总共最多 10 秒）。它只读站点的关键 cookie，**不打开站点页面**，也不读、不存账号名。只有“未登录”是有把握的结论：状态记为“需要登录”，来源显示“快速检查”。“已登录”只说明 cookie 还在：已经是“可用”的不降级，其余记为“未确认”。站点没有快速检查时返回 `unsupported`，这次运行里不再对该站点检查；profile 没连接返回 `not_connected`，不改状态。模型没有对应的动作，只有 Web Search Pro 调用。
 - **`loginPlan` 的 `probe` 标记**：候选带 `probe: true` 表示该先快速检查：没有记录；或状态为“不知道/未确认”且 30 分钟内没检查过；或“需要登录”已超过 6 小时（此时不再整段跳过，先便宜地问一次）。24 小时内搜索成功过的不检查；被跳过的候选不检查。
 - **`browser.loginHelp({ profile?, platform })`**（同步）：返回登录页和注册页地址、建议的 profile、设置卡片能不能替你打开登录页（`canOpenLogin`）、你有没有对这个平台设“不再提示”（`muted`）。内置地址是常见地址，**没有逐个打开核对**，站点改版后用 `loginPages` 覆盖：`{ <平台>: { loginUrl?, registerUrl? } }`，只接受 https、每项最多 300 个字符，写错的一项被丢弃并警告。
-- **“打开登录页”按钮**（设置卡片，每个平台一个，有登录页地址且 OpenCLI 启用时显示）：向 OpenCLI daemon 发一条 `navigate`，在那个 Chrome profile 的**前台窗口**打开该平台的登录页地址（内置地址或你在 `loginPages` 里设的），然后**不再控制这个页面**：账号和密码由你自己填。**为什么不用 `opencli <站点> login`**：它打开页面后会让 OpenCLI 附加调试器，并注入一段隐身脚本，替换 `window.Function`、`eval`、`Function.prototype.toString` 等；知乎的请求签名因此失败，登录时报错 10001（“客户端参数问题”）。`navigate` 会先断开调试器，只用普通的标签页跳转打开网址，页面不受影响。插件对这个登录窗口（会话 `site:<站点>-login`）**只发 `navigate` 和最后的 `close-window`**，不发 `exec`、`cdp` 或别的命令。你登录期间，每 3 秒做一次快速检查（`auth status --site <站点>`，走统一限流，不写状态），最多等 5 分钟：看到 cookie 后再用 `whoami` 确认并记下状态——确认了记为“可用（检查过）”，确认不了就记为“未确认”，下一次搜索会再确认；然后关掉登录窗口。5 分钟还没登录：关窗口，不改状态。**没有快速检查的站点**不轮询：窗口留给你，卡片提示“登完后点「检查」”，窗口在你再次点按钮或插件关闭时释放。profile 没连接（没打开那个 Chrome profile，或没装 OpenCLI Browser Bridge 扩展）时提示去打开它。这个按钮只在卡片里，不是服务方法，模型也调不到；它自己不占用量限流器的名额，每个 profile 同时只允许一个。
+- **“打开登录页”按钮**（设置卡片，每个平台一个，有登录页地址且 OpenCLI 启用时显示）：向 OpenCLI daemon 发一条 `navigate`，在那个 Chrome profile 的**前台窗口**打开该平台的登录页地址（内置地址或你在 `loginPages` 里设的），然后**不再控制这个页面**：账号和密码由你自己填。**为什么不用 `opencli <站点> login`**：它打开页面后会让 OpenCLI 附加调试器，并注入一段隐身脚本，替换 `window.Function`、`eval`、`Function.prototype.toString` 等；知乎的请求签名因此失败，登录时报错 10001（“客户端参数问题”）。`navigate` 会先断开调试器，只用普通的标签页跳转打开网址，页面不受影响。插件对这个登录窗口（会话 `site:<站点>-login`）**只发 `navigate` 和最后的 `close-window`**，不发 `exec`、`cdp` 或别的命令。你登录期间，每 3 秒做一次快速检查（`auth status --site <站点>`，走统一限流，不写状态），最多等 5 分钟：看到 cookie 后再用 `whoami` 确认并记下状态——确认了记为“可用（检查过）”，确认不了就记为“未确认”，下一次搜索会再确认，然后关掉登录窗口；`whoami` 明确说没登录（常见于旧 cookie 还在）就记为“需要登录”，窗口留着，登完后点「检查」。5 分钟还没登录：关窗口，不改状态。**没有快速检查的站点**不轮询：窗口留给你，卡片提示“登完后点「检查」”，窗口在插件关闭时释放。profile 没连接（没打开那个 Chrome profile，或没装 OpenCLI Browser Bridge 扩展）时提示去打开它。模型触发不了它：没有对应的动作，服务上也没有公开的方法，入口只给设置卡片用。这不是安全边界：同一进程里的其他插件有意去找，仍然能调到。它自己不占用量限流器的名额，每个 profile 同时只允许一个。
 - **`loginSuggestions: { muted: [平台…] }`**：列在里面的平台不再给登录建议；卡片上每个平台旁的“不再提示”开关改的是同一项。
 
-**`browser.loginPlan({ platform, scope? })`**（异步，最多等 800 毫秒读一次 daemon）返回这次搜索按什么顺序试哪些 profile：`candidates`（顺序即尝试顺序，每项 `id`、`label`、`opencliProfile?`、`implicit?`（`true` 即上面的 `@default`：没有 profile 服务该平台，只用于保留标签页和站点间隔，不检查、不上报），已知没连接的带 `skip: { reason: 'disconnected' }`，6 小时内搜索或检查确认过未登录的带 `skip: { reason: 'needs_login', since }`；“不知道”不算跳过，超过 6 小时会再试一次）、`mode`（`fixed` / `failover` / `single`，`single` = 这个平台没有策略）、`scope`（`source` 为 `user` / `model` / `none`，`profiles`，被忽略的 `ignored`）、`warm`（`warmTabs.enabled`）和有东西被忽略时的中文 `note`。连接状态：缓存冷了或超过 5 秒就先读一次 daemon（并发的计划共用同一次读取，最多等 800 毫秒）；超时或失败就用缓存里最多两分钟前的读数，再没有就当作“不知道”（不跳过）。
+**`browser.loginPlan({ platform, scope? })`**（异步，最多等 800 毫秒读一次 daemon）返回这次搜索按什么顺序试哪些 profile：`candidates`（顺序即尝试顺序，每项 `id`、`label`、`opencliProfile?`、`implicit?`（`true` 即上面的 `@default`：没有 profile 服务该平台，只用于保留标签页和站点间隔，不检查、不上报），范围里一个 profile 都不存在时唯一的候选带 `missing: true`；已知没连接的带 `skip: { reason: 'disconnected' }`，6 小时内搜索或检查确认过未登录的带 `skip: { reason: 'needs_login', since }`；“不知道”不算跳过，超过 6 小时会再试一次）、`mode`（`fixed` / `failover` / `single`，`single` = 这个平台没有策略）、`scope`（`source` 为 `user` / `model` / `none`，`profiles`，被忽略的 `ignored`）、`warm`（`warmTabs.enabled`）和有东西被忽略时的中文 `note`。连接状态：缓存冷了或超过 5 秒就先读一次 daemon（并发的计划共用同一次读取，最多等 800 毫秒）；超时或失败就用缓存里最多两分钟前的读数，再没有就当作“不知道”（不跳过）。计划按等待结束时的设置给出。
 
 **`browser.siteTurn({ platform, profile, signal? })`** 先拿到再去调用 opencli：同一个 profile×站点一次只跑一个、先到先得，并保证两次开始之间的间隔；返回 `{ release(), waitedMs }`。`release()` 可重复调用；5 分钟没释放会被强制释放并记一条警告；等超过 60 秒以 `code: 'SITE_BUSY'` 失败；`signal` 取消时以 `AbortError` 失败，队列保持一致。
 
@@ -187,4 +188,4 @@ opencli doctor
 - **状态**：`browser.reportLoginOutcome({ profile: 'auth:<登录文件 id>', platform, action: 'search' | 'read', outcome })` 把结果记进同一个 `login-status.json`，前提是那份登录文件存在。设置卡片显示在“登录文件 <名字>”下。
 - **登录帮助**：`browser.loginHelp({ profile: 'auth:<登录文件 id>', platform, loginUrl?, domains? })` 没有打开登录页的按钮。给了 `loginUrl` 和 `domains`、且登录文件配了 `storageStatePath` 时，返回重新保存登录文件的命令 `saveLoginCommand`，命令里含状态文件路径。
 - **`browser.authProfileView(id)`**（同步）：返回 `{ id, allowedDomains, hasStorageState }`。`hasStorageState` 表示配置了状态文件路径，不表示文件已经存在。不返回 cookie、文件内容或路径。
-- **`pacedBy: 'caller'`**（`render`、`snapshot`、`searchPage`、`searchResults` 的选项；`snapshot` 是对原 M3b 契约的补充）：访问节奏由调用方管。只有同时给了 `authProfile`、且网址主机在它的 `allowedDomains` 里才生效，否则忽略。生效时不重试 429 / 5xx，不加按主机的间隔、突发和冷却，仍占一个全局并发名额；`render` 的结果多一个 `status`（页面的 HTTP 状态），其余方法的返回形状不变。页面跳转到 `allowedDomains` 之外时不沿用：从那次响应起，重试和冷却照常。登录文件开了 `persistState` 时，这些访问仍按状态文件逐个执行（见[上文](#persiststate-怎么回写)），调用方设的并发数不会生效。
+- **`pacedBy: 'caller'`**（`render`、`snapshot`、`searchPage`、`searchResults` 的选项；`snapshot` 是对原 M3b 契约的补充）：访问节奏由调用方管。只有同时给了 `authProfile`、且网址主机在它的 `allowedDomains` 里才生效，否则忽略。生效时不重试 429 / 5xx，不加按主机的间隔、突发和冷却，仍占一个全局并发名额；`render` 的结果多一个 `status`（HTTP 状态，跳转后属于[跳到的主机](service-and-sessions.md)），其余方法的返回形状不变。页面跳转到 `allowedDomains` 之外时不沿用：从那次响应起，重试和冷却照常。登录文件开了 `persistState` 时，这些访问仍按状态文件逐个执行（见[上文](#persiststate-怎么回写)），调用方设的并发数不会生效。

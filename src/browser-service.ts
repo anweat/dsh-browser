@@ -1632,7 +1632,7 @@ export class BrowserService {
     return { id, allowedDomains: [...profile.allowedDomains ?? []], hasStorageState: typeof profile.storageStatePath === 'string' && profile.storageStatePath.trim() !== '' }
   }
 
-  /** The card's "open login page" button, reached only through {@link CARD_OPEN_LOGIN}: not a service method for other plugins and not an agent action. */
+  /** The card's "open login page" button, under {@link CARD_OPEN_LOGIN}: no agent action and no named method. That keeps it out of the model's reach; it does not stop another plugin of this process that goes looking for it. */
   [CARD_OPEN_LOGIN](input: { profile: string; platform: string }): Promise<LoginOpenResult> { return this.login.openLogin(input) }
 
   opencliDoctor(signal?: AbortSignal): Promise<CliResult> {
