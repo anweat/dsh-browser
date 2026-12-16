@@ -20,6 +20,8 @@ export function apply(ctx: Context) {
 
 服务接口（结构性，无需共享类型包）见 `src/browser-service.ts` 里的 `BrowserService`；`render`、`snapshot`、`searchResults`、`opencli`、`close` 供其他插件调用，签名相对 0.1.x 没有变化；`searchPage` 是 `searchResults` 的带状态版本（见 [平台搜索页的结论](login-and-opencli.md#平台搜索页的结论searchpage)），类型 `SearchPageState` / `SearchPageResult` 从包入口导出。可选的 OpenCLI 登录 profile 另有 `loginProfiles()`、`loginProfileFor({ platform })`、`reportLoginOutcome(...)` 三个方法，以及 `loginPlan`、`siteTurn`、`loginProbe`、`loginHelp` 和给登录文件用的 `authProfileView`（类型 `LoginProfilesView`、`LoginPlan` 等同样导出），见 [OpenCLI 登录 profile](login-and-opencli.md#opencli-登录-profile)。
 
+`render` 和 `snapshot` 的返回值有一个可选字段 `finalUrl`：读取内容时页面所在的网址，包含 HTTP 跳转和页面脚本跳转的结果。网址里的账号密码会去掉，查询参数和 `#` 片段保留；取不到时（页面已关闭、停在 `about:blank` 或浏览器的错误页）没有这个字段，也不报错。standalone 入口的 `service` 一样。`finalUrl` 只告诉调用方页面停在哪里，不拦截任何地址。注意它和 `searchPage` 的 `finalUrl` 不同：后者还去掉查询参数和片段。
+
 ## 跨 session 隔离
 
 `browser` 服务是**单实例**：`apply()` 只 `ctx.provide` 一次，所有消费者拿到同一个

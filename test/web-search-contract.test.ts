@@ -134,9 +134,10 @@ test('render, snapshot and searchResults keep their result shapes and stay indep
   const sessionKey = sessionKeyFor({ id: 'ws-contract', session: { id: 'ws-contract' } } as never)
   await service.open(`${server.base}/other`, { session: sessionKey })
 
-  // render(url, rules, { signal, maxChars }) -> { title, text, html, usedRule? }
+  // render(url, rules, { signal, maxChars }) -> { title, text, html, usedRule?, finalUrl? }
   const rendered = await service.render(`${server.base}/page`, rules, { signal, maxChars: 200_000 })
-  assert.deepEqual(Object.keys(rendered).sort(), ['html', 'text', 'title', 'usedRule'])
+  assert.deepEqual(Object.keys(rendered).sort(), ['finalUrl', 'html', 'text', 'title', 'usedRule'])
+  assert.equal(rendered.finalUrl, `${server.base}/page`)
   assert.equal(rendered.title, 'Contract Page')
   assert.equal(rendered.usedRule, '127.0.0.1')
   assert.ok(rendered.text.includes(ARTICLE))
@@ -147,7 +148,7 @@ test('render, snapshot and searchResults keep their result shapes and stay indep
   const truncated = await service.render(`${server.base}/page`, rules, { signal, maxChars: 10 })
   assert.match(truncated.text, /Content truncated at 10 characters/)
 
-  // snapshot(url, rules, { signal, outDir, screenshot }) -> { title, text, htmlPath, screenshotPath?, usedRule? }
+  // snapshot(url, rules, { signal, outDir, screenshot }) -> { title, text, htmlPath, screenshotPath?, usedRule?, finalUrl? }
   const outDir = path.join(dir, 'snapshots')
   const withShot = await service.snapshot(`${server.base}/page`, rules, { signal, outDir, screenshot: true })
   assert.equal(withShot.title, 'Contract Page')

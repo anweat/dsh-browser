@@ -84,7 +84,7 @@ test('snapshot takes the option on the same terms: no retry of 429 / 5xx and no 
     const t = setup(status)
     const shot = await snap(t, { authProfile: 'own', pacedBy: 'caller' })
     assert.equal(t.gotos.length, 1, String(status))
-    assert.deepEqual(Object.keys(shot).sort(), ['htmlPath', 'text', 'title'], 'the result shape is unchanged')
+    assert.deepEqual(Object.keys(shot).sort(), ['finalUrl', 'htmlPath', 'text', 'title'], 'the result shape is unchanged')
     await t.svc.close()
   }
   for (const opts of [{ pacedBy: 'caller' }, { authProfile: 'own' }]) {

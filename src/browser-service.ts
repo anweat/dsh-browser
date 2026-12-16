@@ -95,6 +95,8 @@ export interface RenderResult {
   usedRule?: string
   /** The HTTP status of the page that was loaded (an error page is returned, not thrown). Only present for a call honored as `pacedBy: 'caller'`, so the usual result shape is unchanged. */
   status?: number
+  /** See {@link landedUrl}. */
+  finalUrl?: string
 }
 
 export interface SnapshotResult {
@@ -103,6 +105,21 @@ export interface SnapshotResult {
   screenshotPath?: string
   htmlPath: string
   usedRule?: string
+  /** See {@link landedUrl}. */
+  finalUrl?: string
+}
+
+/**
+ * Where a page was when it was read: after HTTP redirects and after the page's own scripts moved it. Only http(s), without a
+ * user name or password; the query and the fragment are kept. Undefined when it cannot be told; never throws.
+ */
+export function landedUrl(page: { url?: () => string }): string | undefined {
+  try {
+    const url = new URL(page.url!())
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined
+    url.username = ''; url.password = ''
+    return url.href
+  } catch { return undefined }
 }
 
 export type { PlatformSpec, SearchItem, SearchPageState, SearchPageResult } from './search-signals.ts'
@@ -1310,6 +1327,7 @@ export class BrowserService {
       await applyRuleSteps(page, session.rulePack)
       if (opts.waitMs) await page.waitForTimeout(opts.waitMs)
       const data = await evaluateExtractor(page, rules)
+      const finalUrl = landedUrl(page)
       const status = Number(response?.status?.() ?? 0)
       await this.noteAnswer(session.context, page, status)
       return {
@@ -1318,6 +1336,7 @@ export class BrowserService {
         html: String(data.html ?? ''),
         ...data.usedRule ? { usedRule: String(data.usedRule) } : {},
         ...paced && status ? { status } : {},
+        ...finalUrl ? { finalUrl } : {},
       }
     } catch (error) {
       throw new Error('browser render failed for ' + url + ': ' + String(error).slice(0, 300))
@@ -1352,6 +1371,7 @@ export class BrowserService {
       const html = await page.content()
       fs.writeFileSync(htmlPath, html, 'utf8')
       const data = await evaluateExtractor(page, rules)
+      const finalUrl = landedUrl(page)
       await this.noteAnswer(session.context, page, Number(response?.status?.() ?? 0))
       return {
         title: String(data.title ?? ''),
@@ -1359,6 +1379,7 @@ export class BrowserService {
         ...screenshotPath ? { screenshotPath } : {},
         htmlPath,
         ...data.usedRule ? { usedRule: String(data.usedRule) } : {},
+        ...finalUrl ? { finalUrl } : {},
       }
     } catch (error) {
       throw new Error('browser snapshot failed for ' + url + ': ' + String(error).slice(0, 300))
