@@ -224,9 +224,9 @@ export class LoginService {
    * skips nothing. The plan itself is built by the pure `buildLoginPlan`.
    */
   async plan(input: { platform: string; scope?: string[] }): Promise<LoginPlan> {
+    const platform = typeof input?.platform === 'string' ? input.platform : ''
     const resolved = this.config.login.current()
     const routing = this.config.routing.current()
-    const platform = typeof input?.platform === 'string' ? input.platform : ''
     const on = this.opencliOn() && Object.keys(resolved.profiles).length > 0
     if (on) await this.freshDaemon()
     const daemon = on ? this.recentDaemon() : undefined
@@ -311,7 +311,7 @@ export class LoginService {
       if (typeof input?.profile === 'string' && Object.hasOwn(resolved.profiles, input.profile)) profile = { id: input.profile, label: resolved.profiles[input.profile]!.label }
       else if (platform) {
         const first = buildLoginPlan({ profiles: resolved, routing: this.config.routing.current(), platform, connected: () => 'unknown', lastSearch: () => undefined, now: 0 }).candidates[0]
-        if (first && !first.implicit) profile = { id: first.id, label: first.label }
+        if (first && !first.implicit && !first.missing) profile = { id: first.id, label: first.label }
       }
       return buildLoginHelp({ platform, ...profile ? { profile } : {}, config: this.config.help.current(), opencliOn: this.opencliOn() })
     } catch { return { platform, canOpenLogin: false, muted: false } }

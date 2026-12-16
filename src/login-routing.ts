@@ -26,6 +26,8 @@ export interface ResolvedLoginRouting {
   strategies: Record<string, LoginStrategy>
   /** The user's default scope (profile ids that exist); empty = none. */
   scope: string[]
+  /** The ids of a `loginScope` in which not one profile exists. That is a limit nothing meets, not the absence of one. */
+  missingScope?: string[]
   rates: Record<string, SiteRate>
   warm: WarmTabsConfig
   warnings: string[]
@@ -80,14 +82,16 @@ export function resolveLoginRouting(input: LoginRoutingInput, profileIds: readon
 
   // loginScope
   let scope: string[] = []
+  let missingScope: string[] | undefined
   if (!unset(input.scope)) {
     if (!Array.isArray(input.scope) || input.scope.some(id => typeof id !== 'string')) {
       warnings.push(configProblem('loginScope', input.scope, 'it is not a list of profile ids', 'the scope is not limited', 'write it as ["work"], or leave it empty'))
     } else {
       const listed = [...new Set((input.scope as string[]).map(id => id.trim()).filter(id => id !== ''))]
       const unknown = listed.filter(id => !known.has(id))
-      if (unknown.length) warnings.push(configProblem('loginScope', unknown, 'these ids name no login profile', 'they are left out', 'use ids from loginProfiles'))
       scope = listed.filter(id => known.has(id))
+      if (unknown.length) warnings.push(configProblem('loginScope', unknown, 'these ids name no login profile', scope.length ? 'they are left out' : 'no login profile is used for platform searches', scope.length ? 'use ids from loginProfiles' : 'use ids from loginProfiles, or leave it empty for no limit'))
+      if (!scope.length && listed.length) missingScope = listed
     }
   }
 
@@ -130,7 +134,7 @@ export function resolveLoginRouting(input: LoginRoutingInput, profileIds: readon
       }
     }
   }
-  return { strategies, scope, rates, warm, warnings }
+  return { strategies, scope, ...missingScope ? { missingScope } : {}, rates, warm, warnings }
 }
 
 /** The pacing of a platform: its own entry, else the default. */
@@ -159,6 +163,8 @@ export interface LoginPlanCandidate {
   /** No login profile serves this platform: OpenCLI's own default Chrome profile, no --profile; only for kept tabs and pacing, never probed or reported. */
   implicit?: true
   skip?: { reason: 'disconnected' | 'needs_login'; since?: string }
+  /** Stands for a scope in which no profile exists: always skipped, and the only candidate. Nothing may be searched with. */
+  missing?: true
   /** The caller should run `loginProbe` for this candidate before searching (never set together with `skip`). */
   probe?: true
 }
@@ -202,12 +208,30 @@ export function needsProbe(seen: { state: string; at: string; lastOkAt?: string;
   return false
 }
 
+/**
+ * The plan of a scope in which not one profile exists. A caller that gets no candidate goes by its older rule and would
+ * use the default profile, outside the scope; so there is one candidate, and it is to be skipped. Its label is what the
+ * caller's message shows.
+ */
+function nothingInScope(mode: LoginPlan['mode'], source: 'user' | 'model', ids: string[], warm: boolean): LoginPlan {
+  const names = ids.slice(0, LOGIN_STRATEGY_MAX_PROFILES).map(id => id.slice(0, 32)).join('、')
+  return {
+    mode,
+    candidates: [{ id: ids.find(id => LOGIN_PLATFORM_ID.test(id)) ?? 'missing', label: `${names}（登录范围里的这些 profile 不存在，请改 loginScope）`, missing: true, skip: { reason: 'disconnected' } }],
+    scope: { source, profiles: [...ids] }, warm,
+    note: `登录范围里的 ${names} 都不存在，所以没有用任何登录 profile。请在${source === 'user' ? '设置里改 loginScope' : '调用时改 loginScope'}，或留空表示不限定。`,
+  }
+}
+
 export function buildLoginPlan(facts: PlanFacts): LoginPlan {
   const { profiles, routing, platform } = facts
   const known = (id: string) => Object.hasOwn(profiles.profiles, id)
 
   // The effective scope.
   const asked = Array.isArray(facts.modelScope) ? [...new Set((facts.modelScope as unknown[]).filter((id): id is string => typeof id === 'string').map(id => id.trim()).filter(id => id !== ''))] : []
+  const strategy = routing.strategies[platform]
+  if (routing.missingScope?.length) return nothingInScope(strategy?.mode ?? 'single', 'user', routing.missingScope, routing.warm.enabled)
+  if (routing.scope.length === 0 && asked.length > 0 && !asked.some(known)) return nothingInScope(strategy?.mode ?? 'single', 'model', asked, routing.warm.enabled)
   let scope: LoginPlan['scope']
   let note: string | undefined
   if (routing.scope.length > 0) {
@@ -225,7 +249,6 @@ export function buildLoginPlan(facts: PlanFacts): LoginPlan {
   }
 
   // The base order.
-  const strategy = routing.strategies[platform]
   let mode: LoginPlan['mode']
   let base: string[]
   if (strategy) {

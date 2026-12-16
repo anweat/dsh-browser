@@ -1595,7 +1595,8 @@ export class BrowserService {
    * that applies and where it came from, and whether warm tabs are on. Async, with a budget: when the connection state is
    * not cached (or older than 5 s) it awaits one shared daemon read for at most 800 ms, then falls back to the cache
    * (at most two minutes old), else unknown (nothing skipped).
-   * Unknown profile ids in `scope`, and ids outside the user's `loginScope`, are ignored (see `scope.ignored`).
+   * Unknown profile ids in `scope`, and ids outside the user's `loginScope`, are ignored (see `scope.ignored`). When no
+   * profile of the scope in effect exists, the one candidate is marked `missing` and `skip`: nothing may be searched with.
    */
   loginPlan(input: { platform: string; scope?: string[] }): Promise<LoginPlan> { return this.login.plan(input) }
 

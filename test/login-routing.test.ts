@@ -92,6 +92,12 @@ test('loginScope: unknown ids are dropped with a warning, duplicates collapse, a
   assert.deepEqual(resolveLoginRouting({ scope: 'work' }, ids).scope, [])
   assert.equal(resolveLoginRouting({ scope: 'work' }, ids).warnings.length, 1)
   assert.deepEqual(resolveLoginRouting({ scope: [] }, ids).scope, [])
+  // Nothing of it is left: that is not the same as no scope.
+  const dead = resolveLoginRouting({ scope: ['ghost', 'old', 'ghost'] }, ids)
+  assert.deepEqual([dead.scope, dead.missingScope], [[], ['ghost', 'old']])
+  assert.match(dead.warnings.join(), /no login profile is used/)
+  assert.equal(r.missingScope, undefined)
+  assert.equal(resolveLoginRouting({ scope: [' '] }, ids).missingScope, undefined)
 })
 
 test('siteRates: 0 to 600000, the maximum defaults to the minimum and may not be below it; 0/0 is allowed; bad entries are dropped', () => {
@@ -221,15 +227,12 @@ test('loginPlan: the user scope wins; a model id outside it is ignored with a no
   assert.deepEqual([none.scope.source, none.scope.ignored], ['user', undefined])
 })
 
-test('loginPlan: with no user scope the model scope is used; unknown ids are ignored with a note; all unknown = no scope', async () => {
+test('loginPlan: with no user scope the model scope is used; unknown ids are ignored with a note; a scope of the wrong shape is none', async () => {
   const t = rig({ settings: { loginStrategies: { zhihu: { mode: 'failover', profiles: ['home', 'work', 'lab'] } } } })
   const plan = await warmPlan(t, { platform: 'zhihu', scope: ['lab', 'ghost', 'work'] })
   assert.deepEqual([plan.scope.source, plan.scope.profiles, plan.scope.ignored], ['model', ['lab', 'work'], ['ghost']])
   assert.match(plan.note!, /ghost/)
   assert.deepEqual(ids2(plan), ['work', 'lab'], 'the strategy order, narrowed to the scope')
-  const allUnknown = await warmPlan(t, { platform: 'zhihu', scope: ['ghost'] })
-  assert.deepEqual([allUnknown.scope.source, allUnknown.scope.profiles, allUnknown.scope.ignored], ['none', [], ['ghost']])
-  assert.deepEqual(ids2(allUnknown), ['home', 'work', 'lab'], 'nothing usable in the scope: the whole strategy')
   for (const bad of ['work', 5, null, {}, [1, 2]]) assert.deepEqual((await warmPlan(t, { platform: 'zhihu', scope: bad as never })).scope.source, 'none', `a scope of the wrong shape is no scope: ${JSON.stringify(bad)}`)
   await assert.doesNotReject(t.svc.loginPlan({ platform: 5 } as never))
   await assert.doesNotReject(t.svc.loginPlan(undefined as never))
@@ -742,9 +745,30 @@ test('loginPlan: a scope in effect gives no implicit candidate, from the user or
   const routing = resolveLoginRouting({ scope: ['lab'] }, ids)
   const pure = buildLoginPlan({ profiles, routing, platform: 'nothing-here', connected: () => 'unknown', lastSearch: () => undefined, now: 0 })
   assert.equal(pure.candidates.some(c => c.implicit), false)
-  // A model scope of unknown ids is ignored, so no scope is in effect: implicit again.
-  const ignored = await warmPlan(rig({ profiles: {} }), { platform: 'zhihu', scope: ['ghost'] })
-  assert.deepEqual(ignored.candidates, IMPLICIT)
+})
+
+test('loginPlan: a scope in which no profile exists any more stops the search: one candidate that is skipped, never the default', { timeout: 20_000 }, async () => {
+  const strategies = { zhihu: { mode: 'failover', profiles: ['home', 'work'] }, weibo: { mode: 'fixed', profiles: ['work'] } }
+  const cases: [string, Rig, string[] | undefined, 'user' | 'model'][] = [
+    ['the user\'s scope', rig({ settings: { loginScope: ['ghost', 'old'], loginStrategies: strategies } }), undefined, 'user'],
+    ['the user\'s scope beside one of the model that exists', rig({ settings: { loginScope: ['ghost', 'old'], loginStrategies: strategies } }), ['home'], 'user'],
+    ['the model\'s scope', rig({ settings: { loginStrategies: strategies } }), ['ghost', 'old'], 'model'],
+    ['no login profile at all', rig({ profiles: {}, settings: { loginScope: ['ghost', 'old'] } }), undefined, 'user'],
+  ]
+  for (const [what, t, scope, source] of cases) for (const platform of ['zhihu', 'weibo', 'bilibili']) {
+    const plan = await warmPlan(t, { platform, ...scope ? { scope } : {} })
+    assert.deepEqual(plan.candidates, [{ id: 'ghost', label: 'ghost、old（登录范围里的这些 profile 不存在，请改 loginScope）', missing: true, skip: { reason: 'disconnected' } }], `${what}, ${platform}`)
+    assert.deepEqual([plan.scope.source, plan.scope.profiles], [source, ['ghost', 'old']], what)
+    assert.match(plan.note!, /ghost、old/)
+    const help = t.svc.loginHelp({ profile: 'ghost', platform })
+    assert.notEqual(help.profile?.id, 'ghost')
+  }
+  // The id has to be one that callers accept, whatever was written in the settings.
+  const odd = await warmPlan(rig({ settings: { loginScope: ['Not An Id'] } }), { platform: 'zhihu' })
+  assert.match(odd.candidates[0]!.id, /^[a-z0-9_-]{1,32}$/)
+  assert.deepEqual([odd.candidates.length, odd.candidates[0]!.skip], [1, { reason: 'disconnected' }])
+  // One that exists is enough to go on.
+  assert.deepEqual(ids2(await warmPlan(rig({ settings: { loginScope: ['ghost', 'lab'] } }), { platform: 'zhihu' })), ['lab'])
 })
 
 test('loginPlan: the implicit candidate is not probed, even when a quick check could be asked for', { timeout: 20_000 }, async () => {
