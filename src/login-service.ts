@@ -13,7 +13,8 @@ import { LOGIN_PLATFORM_ID } from './config-rules.ts'
 import { DaemonReader, connectivityOf, readAliasFile, resolveContextId, type AliasFile, type Connected, type FetchLike } from './login-connectivity.ts'
 import { interpretWhoami } from './login-check.ts'
 import { Lease } from './lease.ts'
-import { buildLoginHelp, type LoginHelp } from './login-help.ts'
+import { buildLoginHelp, saveLoginCommand, type LoginHelp } from './login-help.ts'
+import type { AuthProfileConfig } from './auth-profiles.ts'
 import { interpretAuthStatus } from './login-probe.ts'
 import { pickLoginProfile } from './login-profiles.ts'
 import { IMPLICIT_PROFILE_ID, IMPLICIT_PROFILE_LABEL, buildLoginPlan, rateFor, type LoginPlan } from './login-routing.ts'
@@ -62,6 +63,20 @@ export interface LoginProfileView {
 export interface LoginProfilesView {
   defaultProfile?: string
   profiles: LoginProfileView[]
+  /** Login files (AuthProfiles) that platforms were used with, and what was seen; only the ones that exist now. Added by the service. */
+  authLogins?: AuthLoginView[]
+}
+
+/** The profile name under which a login file's platforms are recorded: `auth:<AuthProfile id>`. */
+export const AUTH_PROFILE_PREFIX = 'auth:'
+const AUTH_PLATFORM_ID = /^[a-z0-9_-]{1,32}$/
+
+/** What searches and reads last saw of the platforms used with one login file. */
+export interface AuthLoginView {
+  /** The AuthProfile id. */
+  id: string
+  platforms: string[]
+  status: LoginStatusRow[]
 }
 
 /** What the card's "check" button gets back. `state` is set only when the check settled the state. */
@@ -126,6 +141,8 @@ export class LoginService {
     private readonly seams: LoginSeams = {},
     /** The browser service's life: work that finishes after it ended records nothing. */
     private readonly life: () => Lease = () => new Lease(),
+    /** The effective login files (AuthProfiles); the service passes its live store. */
+    private readonly authProfile: (id: string) => AuthProfileConfig | undefined = id => config.authProfiles[id],
   ) {
     this.daemon = new DaemonReader({ fetch: seams.fetch, ...seams.now ? { now: () => seams.now!().getTime() } : {} })
   }
@@ -142,7 +159,9 @@ export class LoginService {
     const resolved = this.config.login.current()
     const strategies = this.config.routing.current().strategies
     const ids = Object.keys(resolved.profiles).sort()
-    if (ids.length === 0) return { profiles: [] }
+    const authLogins = this.authLogins()
+    const extra = authLogins.length ? { authLogins } : {}
+    if (ids.length === 0) return { profiles: [], ...extra }
     const opencliOn = this.config.enabled && this.config.opencliEnabled
     const daemon = opencliOn ? (await this.daemon.read()).profiles : undefined
     const aliases = opencliOn ? (this.seams.aliases?.() ?? readAliasFile()) : { aliases: {} }
@@ -162,7 +181,24 @@ export class LoginService {
         })),
       }
     })
-    return { ...resolved.defaultProfile ? { defaultProfile: resolved.defaultProfile } : {}, profiles }
+    return { ...resolved.defaultProfile ? { defaultProfile: resolved.defaultProfile } : {}, profiles, ...extra }
+  }
+
+  /** The login files with recorded platforms, by id; rows of a login file that no longer exists stay in the file but are not shown. */
+  private authLogins(): AuthLoginView[] {
+    try {
+      const rows = this.statusStore().rowsWithPrefix(AUTH_PROFILE_PREFIX)
+      const byId = new Map<string, LoginStatusRow[]>()
+      for (const row of rows) {
+        const id = row.profile.slice(AUTH_PROFILE_PREFIX.length)
+        if (!this.authProfile(id)) continue
+        const { profile: _profile, ...rest } = row
+        byId.set(id, [...byId.get(id) ?? [], rest])
+      }
+      return [...byId.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([id, list]) => ({
+        id, platforms: [...new Set(list.map(row => row.platform))].sort(), status: list,
+      }))
+    } catch { return [] }
   }
 
   profileFor(input: { platform: string }): { id: string; label: string; opencliProfile?: string } | undefined {
@@ -267,9 +303,10 @@ export class LoginService {
    * Where to log in, where to register, whether the card can open the login page, which profile to use, and whether
    * the user muted suggestions for this platform. Synchronous; pure configuration, nothing is run.
    */
-  help(input: { profile?: string; platform: string }): LoginHelp {
+  help(input: { profile?: string; platform: string; loginUrl?: string; domains?: string[] }): LoginHelp {
     const platform = typeof input?.platform === 'string' ? input.platform : ''
     try {
+      if (typeof input?.profile === 'string' && input.profile.startsWith(AUTH_PROFILE_PREFIX)) return this.authHelp(input.profile.slice(AUTH_PROFILE_PREFIX.length), platform, input)
       const resolved = this.config.login.current()
       let profile: { id: string; label: string } | undefined
       if (typeof input?.profile === 'string' && Object.hasOwn(resolved.profiles, input.profile)) profile = { id: input.profile, label: resolved.profiles[input.profile]!.label }
@@ -279,6 +316,18 @@ export class LoginService {
       }
       return buildLoginHelp({ platform, ...profile ? { profile } : {}, config: this.config.help.current(), opencliOn: this.opencliOn() })
     } catch { return { platform, canOpenLogin: false, muted: false } }
+  }
+
+  /** The help of a platform used with a login file: no button (OpenCLI is not involved), and the command that saves the login file when the caller says where to log in. */
+  private authHelp(id: string, platform: string, input: { loginUrl?: string; domains?: string[] }): LoginHelp {
+    const loginUrl = typeof input.loginUrl === 'string' && input.loginUrl.trim() ? input.loginUrl.trim() : undefined
+    const domains = Array.isArray(input.domains) ? input.domains.filter((domain): domain is string => typeof domain === 'string' && domain.trim() !== '').map(domain => domain.trim()) : []
+    const storage = this.authProfile(id)?.storageStatePath
+    return {
+      platform, auth: true, ...loginUrl ? { loginUrl } : {}, canOpenLogin: false,
+      muted: this.config.help.current().muted.includes(platform),
+      ...loginUrl && domains.length && storage ? { saveLoginCommand: saveLoginCommand({ loginUrl, domains, storageStatePath: storage }) } : {},
+    }
   }
 
   /**
@@ -474,6 +523,14 @@ export class LoginService {
   report(input: { profile: string; platform: string; action: LoginAction; outcome: LoginOutcome; code?: string }): void {
     try {
       if (!input || typeof input !== 'object' || typeof input.profile !== 'string' || typeof input.platform !== 'string') return
+      if (input.profile.startsWith(AUTH_PROFILE_PREFIX)) {
+        // A platform used with a login file: only for a login file that exists, a plain platform id, and `search` or `read`.
+        if (!this.authProfile(input.profile.slice(AUTH_PROFILE_PREFIX.length)) || !AUTH_PLATFORM_ID.test(input.platform)) return
+        if (input.action !== 'search' && input.action !== 'read') return
+        this.statusStore().report(input, 'observed')
+        return
+      }
+      if (input.action !== 'search') return
       const resolved = this.config.login.current()
       if (!Object.hasOwn(resolved.profiles, input.profile)) return
       this.statusStore().report(input, 'observed')

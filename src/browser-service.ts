@@ -25,7 +25,7 @@ import crypto from 'node:crypto'
 import { browserRuntimeCliPath, loadBrowserRuntime, opencliMajor, opencliMissingMessage, opencliSupport, runOpencli, runNode, type CliResult, type OpencliSource } from './deps.ts'
 import { browserInstallAdvice, detectSystemBrowsers, planBrowser, type BrowserPlan, type SystemBrowser } from './system-browser.ts'
 import type { ResolvedConfig } from './config.ts'
-import { AuthProfileStore, hostAllowed, type ResolvedAuthProfile } from './auth-profiles.ts'
+import { type AuthProfileConfig, AuthProfileStore, hostAllowed, type ResolvedAuthProfile } from './auth-profiles.ts'
 import { StateFileError, readContextState, readStateFile, scopeState, writeBackStateWithRetry, type SaveLedger, type StorageState, type WriteBackOutcome } from './auth-state.ts'
 import { StateQueue, UNFINISHED, answerOfPage, answerOfSearch, lostCookies, stateFileKey, withoutLosses, type AnswerNote } from './state-use.ts'
 import { applyRuleSteps, resolveRulePack, rulePackMatches, type ResolvedRulePack } from './rule-packs.ts'
@@ -93,6 +93,8 @@ export interface RenderResult {
   text: string
   html: string
   usedRule?: string
+  /** The HTTP status of the page that was loaded (an error page is returned, not thrown). Only present for a call honored as `pacedBy: 'caller'`, so the usual result shape is unchanged. */
+  status?: number
 }
 
 export interface SnapshotResult {
@@ -475,7 +477,7 @@ function timeLeft(ms: number, opts: CallOptions): number {
   return opts.deadlineAt === undefined ? ms : Math.max(1, Math.min(ms, opts.deadlineAt - Date.now() - 100))
 }
 
-interface SearchOptions { signal?: AbortSignal; count?: number; waitMs?: number; cookies?: { name: string; value: string; domain: string; path: string }[]; authProfile?: string; rulePack?: string }
+interface SearchOptions { signal?: AbortSignal; count?: number; waitMs?: number; cookies?: { name: string; value: string; domain: string; path: string }[]; authProfile?: string; rulePack?: string; /** `'caller'`: the caller paces this host; honored only with an `authProfile` that covers the host. */ pacedBy?: 'caller' }
 
 export interface SearchPageOptions extends SearchOptions {
   /** How long to wait for a verdict once navigation is over (default 12 s); also the navigation limit. */
@@ -664,7 +666,7 @@ export class BrowserService {
     const effective = this.policyStore.effective()
     this.authProfiles = new AuthProfileStore(effective.authProfiles)
     this.usageGovernor = new UsageGovernor(effective.usagePolicy)
-    this.login = new LoginService(config, (args, opts) => this.opencli(args, opts), probe.login, () => this.life)
+    this.login = new LoginService(config, (args, opts) => this.opencli(args, opts), probe.login, () => this.life, id => this.liveAuthProfile(id))
     this.sessionLimit = Math.max(1, Number.isInteger(config.maxSessions) ? config.maxSessions : DEFAULT_MAX_SESSIONS)
   }
 
@@ -675,6 +677,12 @@ export class BrowserService {
   // -- policy overlay: restriction settings an agent may edit ---------------------------------
 
   /** Pick up an overlay file that changed on disk (another process, the panel). Cheap: one stat. */
+  /** A login profile (AuthProfile) by its own id, with the policy changes another process has made since. */
+  private liveAuthProfile(id: string): AuthProfileConfig | undefined {
+    this.refreshPolicy()
+    return this.authProfiles.get(id)
+  }
+
   private refreshPolicy(): void {
     if (this.policyStore.refresh()) this.applyEffectivePolicy()
   }
@@ -1016,18 +1024,32 @@ export class BrowserService {
     return runNode(browserRuntimeCliPath(this.config.browserRuntime), ['install', 'chromium'], { timeoutMs: 600_000, signal: undefined, maxOutput: 256 * 1024 })
   }
 
+  /**
+   * `pacedBy: 'caller'` is honored only with an `authProfile` whose `allowedDomains` cover the URL's host (the user's own
+   * login scope); anything else is ignored. A caller-paced call keeps the global concurrency slot and the success
+   * bookkeeping, but skips the per-host delay, burst and cooldown, and never retries 429 / 5xx: the caller backs off itself.
+   */
+  private callerPaced(url: string, opts: { authProfile?: string; pacedBy?: string }): boolean {
+    if (opts.pacedBy !== 'caller' || typeof opts.authProfile !== 'string' || !opts.authProfile) return false
+    try {
+      const profile = this.liveAuthProfile(opts.authProfile)
+      return !!profile && hostAllowed(new URL(url).hostname, profile.allowedDomains ?? [])
+    } catch { return false }
+  }
+
   /** `claim` is checked when the site's turn has come, and for every retry: the wait can be long. */
-  private async navigate(page: any, url: string, options: Record<string, unknown>, claim: Claim, signal?: AbortSignal): Promise<any> {
+  private async navigate(page: any, url: string, options: Record<string, unknown>, claim: Claim, signal?: AbortSignal, callerPaced = false): Promise<any> {
     const ended = signal ? AbortSignal.any([signal, claim.signal]) : claim.signal
     const go = () => { claim.check(); return page.goto(url, options) }
     let response: any
     for (let attempt = 0; attempt <= this.usageGovernor.policy.retryLimit; attempt++) {
-      try { response = await this.usageGovernor.run(url, go, ended) } catch (error) {
+      try { response = await this.usageGovernor.run(url, go, ended, { skipHost: callerPaced }) } catch (error) {
         claim.check()
         throw error
       }
       const status = Number(response?.status?.() ?? 0)
       if (status >= 200 && status < 400) this.usageGovernor.noteResponse(url, status)
+      if (callerPaced) return response
       if (![429, 502, 503, 504].includes(status)) return response
       const rawRetryAfter = String(response?.headers?.()?.['retry-after'] ?? '')
       const retryAfterMs = /^\d+(?:\.\d+)?$/.test(rawRetryAfter)
@@ -1264,8 +1286,9 @@ export class BrowserService {
   async render(
     url: string,
     rules: readonly RenderRule[],
-    opts: { signal?: AbortSignal; maxChars?: number; waitMs?: number; authProfile?: string; rulePack?: string } = {},
+    opts: { signal?: AbortSignal; maxChars?: number; waitMs?: number; authProfile?: string; rulePack?: string; /** `'caller'`: the caller paces this host (see {@link BrowserService.callerPaced}); honored only with an `authProfile` that covers the host. */ pacedBy?: 'caller' } = {},
   ): Promise<RenderResult> {
+    const paced = this.callerPaced(url, opts)
     const session = await this.transientContext(url, opts)
     const page = await this.firstPage(session)
     const signal = opts.signal
@@ -1274,17 +1297,19 @@ export class BrowserService {
     else signal?.addEventListener('abort', onAbort)
     try {
       page.setDefaultTimeout(20_000)
-      const response = await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: 25_000 }, session.claim, signal)
+      const response = await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: 25_000 }, session.claim, signal, paced)
       await page.waitForLoadState('networkidle', { timeout: 8_000 }).catch(() => {})
       await applyRuleSteps(page, session.rulePack)
       if (opts.waitMs) await page.waitForTimeout(opts.waitMs)
       const data = await evaluateExtractor(page, rules)
-      await this.noteAnswer(session.context, page, Number(response?.status?.() ?? 0))
+      const status = Number(response?.status?.() ?? 0)
+      await this.noteAnswer(session.context, page, status)
       return {
         title: String(data.title ?? ''),
         text: capText(String(data.text ?? '').replace(/\n{3,}/g, '\n\n').trim(), opts.maxChars ?? 200_000),
         html: String(data.html ?? ''),
         ...data.usedRule ? { usedRule: String(data.usedRule) } : {},
+        ...paced && status ? { status } : {},
       }
     } catch (error) {
       throw new Error('browser render failed for ' + url + ': ' + String(error).slice(0, 300))
@@ -1342,9 +1367,10 @@ export class BrowserService {
    */
   async searchPage(url: string, spec: PlatformSpec, opts: SearchPageOptions = {}): Promise<SearchPageResult> {
     const started = Date.now()
+    const paced = this.callerPaced(url, opts)
     const timeoutMs = Math.min(Math.max(opts.timeoutMs ?? DEFAULT_SEARCH_TIMEOUT_MS, 1_000), 120_000)
     const want = Math.min(Math.max(opts.count ?? 8, 1), MAX_RESULTS)
-    if (opts.failFastOnCooldown !== false) {
+    if (opts.failFastOnCooldown !== false && !paced) {
       const held = this.usageGovernor.cooldownRemainingMs(url)
       if (held > timeoutMs) {
         return { state: 'rate_limited', items: [], tookMs: Date.now() - started, detail: `the usage governor holds this host for another ${Math.ceil(held / 1000)} s after an earlier error (cooldown), longer than the ${Math.round(timeoutMs / 1000)} s limit`, ...opts.authProfile ? { authProfile: opts.authProfile } : {} }
@@ -1369,7 +1395,7 @@ export class BrowserService {
       page.setDefaultTimeout(25_000)
       let status = 0
       try {
-        const response = await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: Math.max(opts.navigationTimeoutMs ?? timeoutMs, timeoutMs) }, session.claim, signal)
+        const response = await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: Math.max(opts.navigationTimeoutMs ?? timeoutMs, timeoutMs) }, session.claim, signal, paced)
         status = Number(response?.status?.() ?? 0)
       } catch (error) {
         check()
@@ -1487,7 +1513,11 @@ export class BrowserService {
    */
   siteTurn(input: { platform: string; profile: string; signal?: AbortSignal }): Promise<SiteTurn> { return this.login.turn(input) }
 
-  /** Record what a search found for a login profile. Synchronous, never throws, ignores unknown profiles and bad input. */
+  /**
+   * Record what a search found for a login profile. Synchronous, never throws, ignores unknown profiles and bad input.
+   * A platform used with a login file (AuthProfile) reports as `profile: 'auth:<AuthProfile id>'`, `platform: '<platform id>'`
+   * (`[a-z0-9_-]{1,32}`), action `search` or `read`; it is recorded when that AuthProfile exists. OpenCLI profiles only have `search`.
+   */
   reportLoginOutcome(input: { profile: string; platform: string; action: LoginAction; outcome: LoginOutcome; code?: string }): void { this.login.report(input) }
 
   /** The settings card's "check": runs `whoami` for one platform of one login profile, only when the user asks. */
@@ -1508,7 +1538,17 @@ export class BrowserService {
    * use, and whether the user muted suggestions for it. Synchronous. The built-in addresses are common ones, not
    * checked one by one; the `loginPages` setting overrides them.
    */
-  loginHelp(input: { profile?: string; platform: string }): LoginHelp { return this.login.help(input) }
+  loginHelp(input: { profile?: string; platform: string; loginUrl?: string; domains?: string[] }): LoginHelp { return this.login.help(input) }
+
+  /**
+   * What a login file (AuthProfile) allows, without secrets: its id, `allowedDomains`, and whether it has a state file path.
+   * Never returns cookies, file contents or the path. Synchronous; undefined for an unknown id.
+   */
+  authProfileView(id: string): { id: string; allowedDomains: string[]; hasStorageState: boolean } | undefined {
+    const profile = typeof id === 'string' ? this.liveAuthProfile(id) : undefined
+    if (!profile) return undefined
+    return { id, allowedDomains: [...profile.allowedDomains ?? []], hasStorageState: typeof profile.storageStatePath === 'string' && profile.storageStatePath.trim() !== '' }
+  }
 
   /** The card's "open login page" button, reached only through {@link CARD_OPEN_LOGIN}: not a service method for other plugins and not an agent action. */
   [CARD_OPEN_LOGIN](input: { profile: string; platform: string }): Promise<LoginOpenResult> { return this.login.openLogin(input) }

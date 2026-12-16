@@ -24,7 +24,7 @@ export class AuthProfileStore {
   /** Swap in the effective profiles (baseline plus policy overlay); sessions resolve against them from the next call on. */
   replace(profiles: Record<string, AuthProfileConfig>): void { this.profiles = profiles }
 
-  get(id: string): AuthProfileConfig | undefined { return this.profiles[id] }
+  get(id: string): AuthProfileConfig | undefined { return Object.hasOwn(this.profiles, id) ? this.profiles[id] : undefined }
 
   /** The profile for a URL of its domains; without a URL (a page opened blank) only the profile itself is checked. Errors do not name the state file's path. */
   resolve(id: string, targetUrl?: string): ResolvedAuthProfile {

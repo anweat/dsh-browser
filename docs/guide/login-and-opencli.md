@@ -179,3 +179,12 @@ opencli doctor
 **`browser.loginPlan({ platform, scope? })`**（异步，最多等 800 毫秒读一次 daemon）返回这次搜索按什么顺序试哪些 profile：`candidates`（顺序即尝试顺序，每项 `id`、`label`、`opencliProfile?`、`implicit?`（`true` 即上面的 `@default`：没有 profile 服务该平台，只用于保留标签页和站点间隔，不检查、不上报），已知没连接的带 `skip: { reason: 'disconnected' }`，6 小时内搜索或检查确认过未登录的带 `skip: { reason: 'needs_login', since }`；“不知道”不算跳过，超过 6 小时会再试一次）、`mode`（`fixed` / `failover` / `single`，`single` = 这个平台没有策略）、`scope`（`source` 为 `user` / `model` / `none`，`profiles`，被忽略的 `ignored`）、`warm`（`warmTabs.enabled`）和有东西被忽略时的中文 `note`。连接状态：缓存冷了或超过 5 秒就先读一次 daemon（并发的计划共用同一次读取，最多等 800 毫秒）；超时或失败就用缓存里最多两分钟前的读数，再没有就当作“不知道”（不跳过）。
 
 **`browser.siteTurn({ platform, profile, signal? })`** 先拿到再去调用 opencli：同一个 profile×站点一次只跑一个、先到先得，并保证两次开始之间的间隔；返回 `{ release(), waitedMs }`。`release()` 可重复调用；5 分钟没释放会被强制释放并记一条警告；等超过 60 秒以 `code: 'SITE_BUSY'` 失败；`signal` 取消时以 `AbortError` 失败，队列保持一致。
+
+### 自有平台：用登录文件访问的站点（M3b）
+
+自有平台在 Web Search Pro 里定义，用的是 `authProfiles` 的登录文件，不经过 OpenCLI。能带登录访问哪些域名，仍由那份登录文件的 `allowedDomains` 决定。
+
+- **状态**：`browser.reportLoginOutcome({ profile: 'auth:<登录文件 id>', platform, action: 'search' | 'read', outcome })` 把结果记进同一个 `login-status.json`，前提是那份登录文件存在。设置卡片显示在“登录文件 <名字>”下。
+- **登录帮助**：`browser.loginHelp({ profile: 'auth:<登录文件 id>', platform, loginUrl?, domains? })` 没有打开登录页的按钮。给了 `loginUrl` 和 `domains`、且登录文件配了 `storageStatePath` 时，返回重新保存登录文件的命令 `saveLoginCommand`，命令里含状态文件路径。
+- **`browser.authProfileView(id)`**（同步）：返回 `{ id, allowedDomains, hasStorageState }`。`hasStorageState` 表示配置了状态文件路径，不表示文件已经存在。不返回 cookie、文件内容或路径。
+- **`pacedBy: 'caller'`**（`render`、`searchPage`、`searchResults` 的选项）：访问节奏由调用方管。只有同时给了 `authProfile`、且网址主机在它的 `allowedDomains` 里才生效，否则忽略。生效时不重试 429 / 5xx，不加按主机的间隔、突发和冷却，仍占一个全局并发名额；`render` 的结果多一个 `status`（页面的 HTTP 状态）。登录文件开了 `persistState` 时，这些访问仍按状态文件逐个执行（见[上文](#persiststate-怎么回写)），调用方设的并发数不会生效。

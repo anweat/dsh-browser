@@ -158,11 +158,12 @@ export class UsageGovernor {
     }
   }
 
-  async run<T>(url: string, operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  /** `skipHost`: the caller paces this host itself, so only the global concurrency slot is taken (no per-host delay, burst or cooldown). */
+  async run<T>(url: string, operation: () => Promise<T>, signal?: AbortSignal, opts: { skipHost?: boolean } = {}): Promise<T> {
     const { state } = this.host(url)
     await this.acquireGlobal(signal)
     try {
-      await this.acquireHost(state, signal)
+      if (!opts.skipHost) await this.acquireHost(state, signal)
       this.totalRuns++
       return await operation()
     } finally {
