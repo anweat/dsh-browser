@@ -13,6 +13,7 @@ import { BrowserService } from '../src/browser-service.ts'
 import { resolveConfig } from '../src/config.ts'
 import { AnswerRecord, StateQueue, answerOfSearch, sentToLogin, stateFileKey, withoutLosses } from '../src/state-use.ts'
 import { Lease } from '../src/lease.ts'
+import { mapError } from '../src/actions/errors.ts'
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-persist-svc-'))
 const cookie = (name: string, domain: string, value = 'v') => ({ name, value, domain, path: '/', expires: -1, httpOnly: true, secure: false, sameSite: 'Lax' })
@@ -144,7 +145,8 @@ test('waiting for the file honours the AbortSignal and has an upper bound with a
   ;(slow.svc as any).stateTurnWaitMs = 150
   const holder = render(slow.svc, 'https://a.example.com/1', 'pa')
   await sleep(20)
-  await assert.rejects(render(slow.svc, 'https://a.example.com/2', 'pa'), (error: Error) => /login state of auth profile pa is in use by other operations/.test(error.message) && !error.message.includes(slow.dir))
+  await assert.rejects(render(slow.svc, 'https://a.example.com/2', 'pa'), (error: Error) => /login state of auth profile pa is in use by other operations/.test(error.message) && !error.message.includes(slow.dir)
+    && (error as { code?: string }).code === 'RATE_LIMITED' && mapError(error, 'script.run').code === 'RATE_LIMITED')
   await holder
   assert.equal(slow.created.length, 1, 'the one that gave up opened nothing')
   await render(slow.svc, 'https://a.example.com/3', 'pa')

@@ -1163,7 +1163,7 @@ export class BrowserService {
       while (opts.interactive !== true && profile?.persistState) {
         const { id } = profile
         const key = stateFileKey(profile.storageStatePath)
-        release = await this.stateTurns.take(key, lease, this.stateTurnWaitMs, () => new Error(`dsh-browser: the login state of auth profile ${id} is in use by other operations for more than ${Math.round(this.stateTurnWaitMs / 1000)} s; try again when they have finished`))
+        release = await this.stateTurns.take(key, lease, this.stateTurnWaitMs, () => Object.assign(new Error(`dsh-browser: the login state of auth profile ${id} is in use by other operations for more than ${Math.round(this.stateTurnWaitMs / 1000)} s; try again when they have finished`), { code: 'RATE_LIMITED' }))
         resolveAgain()
         if (profile.persistState && stateFileKey(profile.storageStatePath) === key) break
         release()

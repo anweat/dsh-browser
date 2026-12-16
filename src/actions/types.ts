@@ -183,6 +183,8 @@ export const ERROR_CODES = [
   'INVALID_ARGS', 'UNKNOWN_ACTION', 'CAPABILITY_UNAVAILABLE', 'POLICY_DENIED',
   'LOCATOR_NOT_FOUND', 'LOCATOR_AMBIGUOUS', 'NOT_ACTIONABLE', 'TARGET_CLOSED', 'TARGET_STALE',
   'DEADLINE', 'CANCELLED', 'NOT_FOUND', 'ACTION_FAILED',
+  // Others were using the same login file for longer than the call may wait; nothing ran.
+  'RATE_LIMITED',
   // Recipe execution (B2): the failure says what already happened, not only that something failed.
   'VALIDATION_FAILED', 'OUTCOME_UNKNOWN', 'INVALID_RECIPE',
   // A draft test cannot pass because nothing in the asset verifies its result (B4).
