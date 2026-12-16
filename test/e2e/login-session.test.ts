@@ -48,6 +48,18 @@ async function startSite() {
         o.onsuccess=()=>{const tx=o.result.transaction('t','readwrite'); tx.objectStore('t').put('1','tok'); tx.oncomplete=()=>{document.body.dataset.ready='1'}}
       </script>`, { headers: { 'set-cookie': [`sid=${sid}; Path=/; HttpOnly`, `rt=${rt}; Path=/; HttpOnly; Max-Age=2592000`] } })
     }
+    if (url.pathname === '/rotate-fail') { // the token is exchanged first, then the request fails
+      const family = site.family
+      if (!family || family.dead || cookies.rt !== family.cur) return html('<p>bad token</p>', { status: 401 })
+      const how = url.searchParams.get('how')
+      family.cur = rnd()
+      const setCookie = `rt=${family.cur}; Path=/; HttpOnly; Max-Age=2592000`
+      // A redirect that carries the new token, to a page that never answers, breaks off, or fails.
+      const headers = { 'set-cookie': [setCookie, 'sid=; Path=/; Max-Age=0'] }
+      if (how === 'timeout' || how === 'reset') { res.writeHead(302, { location: how === 'timeout' ? '/v?k=hang' : '/reset', ...headers }); return res.end() }
+      return html('<p>busy</p>', { status: Number(how), headers: { ...headers, 'retry-after': '0' } })
+    }
+    if (url.pathname === '/reset') return req.socket.destroy()
     if (url.pathname === '/probe') { // what of the login is still there, read by the page itself
       return html(`<pre id=out></pre><script>(async()=>{
         const idb=await new Promise(r=>{const o=indexedDB.open('auth',1);let fresh=false;o.onupgradeneeded=()=>{fresh=true;o.result.createObjectStore('t')};o.onsuccess=()=>{if(fresh)return r(false);const q=o.result.transaction('t').objectStore('t').get('tok');q.onsuccess=()=>r(q.result==='1');q.onerror=()=>r(false)};o.onerror=()=>r(false)})
@@ -139,10 +151,10 @@ describe('login state and searchPage in a real browser', { skip: detection.ok ? 
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-login-session-'))
     harness = createHarness(detection, {
       allowPrivateHosts: true,
-      usagePolicy: { minDelayMs: 0, burst: 20, maxConcurrency: 2 },
+      usagePolicy: { minDelayMs: 0, burst: 20, maxConcurrency: 2, retryLimit: 0 },
       authProfiles: {
         shareda: profile('shared', 'sa'), sharedb: profile('shared', 'sb'),
-        kick: profile('kick', 'kick'), rot: profile('rot', 'rot'), idb: profile('idb', 'idb'), live: profile('live', 'live'),
+        kick: profile('kick', 'kick'), rot: profile('rot', 'rot'), idb: profile('idb', 'idb'), fail: profile('fail', 'fail'), live: profile('live', 'live'),
       },
     })
   })
@@ -151,6 +163,93 @@ describe('login state and searchPage in a real browser', { skip: detection.ok ? 
     await harness?.dispose()
     await site?.stop()
     if (dir) fs.rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('two sites in one file: a profile that covers only one of them leaves the other alone, and the rotated token is saved', async () => {
+    await login('sa', 'shareda')
+    await login('sb', 'sharedb')
+    assert.deepEqual([...new Set(read('shared').cookies.map(c => c.domain))].sort(), ['sa.localhost', 'sb.localhost'])
+    const before = JSON.stringify(read('shared').cookies.filter(c => c.domain === 'sb.localhost'))
+    assert.equal((await search('sa', 'shareda')).length, 5)
+    const after = read('shared')
+    assert.equal(JSON.stringify(after.cookies.filter(c => c.domain === 'sb.localhost')), before, 'the other site is byte-equivalent')
+    assert.equal((await search('sa', 'shareda')).length, 5, 'the rotated token of site a was written back')
+    assert.equal((await search('sb', 'sharedb')).length, 5)
+    const both = await Promise.all([search('sa', 'shareda'), search('sb', 'sharedb'), search('sa', 'shareda'), search('sb', 'sharedb')])
+    assert.deepEqual(both.map(items => items.length), [5, 5, 5, 5], 'two profiles on one file, concurrently')
+    assert.equal(site.site('sa').revoked + site.site('sb').revoked, 0)
+    assert.ok(fs.existsSync(files('shared') + '.bak'), 'the previous generation is kept')
+    if (process.platform !== 'win32') assert.equal(fs.statSync(files('shared')).mode & 0o777, 0o600)
+  })
+
+  it('a transient "please log in" answer that clears the cookies is reported as needs_login and does not cost the login', async () => {
+    await login('kick', 'kick')
+    const before = fs.readFileSync(files('kick'), 'utf8')
+    site.site('kick').kickNext = true
+    const answer = await harness.service.searchPage(site.at('kick', '/search'), SPEC, { authProfile: 'kick' })
+    assert.equal(answer.state, 'needs_login')
+    assert.deepEqual(answer.items, [])
+    assert.equal(answer.authProfile, 'kick')
+    assert.equal(fs.readFileSync(files('kick'), 'utf8'), before, 'the good state is still in the file')
+    assert.equal((await search('kick', 'kick')).length, 5, 'and the next search is logged in')
+    assert.equal(site.site('kick').family!.dead, false)
+    const status = (await harness.service.status()).authProfiles.find(entry => entry.id === 'kick')!
+    assert.equal(status.writeBack?.outcome, 'written')
+  })
+
+  it('a one-time rotating token survives 3 concurrent searches x 3 rounds: 9 of 9', async () => {
+    await login('rot', 'rot')
+    let ok = 0
+    for (let round = 0; round < 3; round++) {
+      const got = await Promise.all([0, 1, 2].map(() => search('rot', 'rot').catch(() => [])))
+      ok += got.filter(items => items.length > 0).length
+    }
+    assert.equal(ok, 9)
+    assert.equal(site.site('rot').revoked, 0)
+  })
+
+  it('IndexedDB and localStorage survive a persistState round trip into a fresh context', async () => {
+    await login('idb', 'idb')
+    const first = read('idb')
+    assert.ok(first.origins.some(origin => Array.isArray(origin.indexedDB) && origin.indexedDB.length > 0), 'the login wrote IndexedDB into the file')
+    const before = fs.readFileSync(files('idb'), 'utf8')
+    await harness.service.render(site.at('idb', '/probe'), [], { authProfile: 'idb', waitMs: 300 })
+    assert.equal(fs.readFileSync(files('idb'), 'utf8'), before, 'a database that was only read is no change')
+    await search('idb', 'idb')
+    await harness.service.render(site.at('idb', '/ping'), [], { authProfile: 'idb' })
+    const origin = read('idb').origins.find(entry => entry.indexedDB)
+    assert.ok(origin && origin.indexedDB!.length > 0, 'a later operation that never touched IndexedDB keeps it')
+    const runtime = loadBrowserRuntime('playwright')
+    const browser = await runtime.chromium.launch({ headless: true, ...detection.ok && detection.executablePath ? { executablePath: detection.executablePath } : { channel: detection.ok ? detection.channel : undefined } })
+    try {
+      const context = await browser.newContext({ storageState: files('idb') })
+      const probe = await context.newPage()
+      await probe.goto(site.at('idb', '/probe'))
+      await probe.waitForFunction(() => document.getElementById('out')?.textContent)
+      assert.deepEqual(JSON.parse((await probe.textContent('#out'))!), { sessionCookie: true, localStorage: true, indexedDB: true })
+      await context.close()
+    } finally { await browser.close() }
+  })
+
+  for (const how of ['429', '503', 'timeout', 'reset']) {
+    it(`a token exchanged before a temporary failure (${how}) is saved, and the lost session cookie is not deleted`, async () => {
+      await login('fail', 'fail')
+      const session = read('fail').cookies.find(cookie => cookie.name === 'sid')!.value
+      const answer = await harness.service.searchPage(site.at('fail', '/rotate-fail?how=' + how), SPEC, { authProfile: 'fail', timeoutMs: 2_000, failFastOnCooldown: false })
+      assert.equal(answer.state, { 429: 'rate_limited', 503: 'site_error', timeout: 'timeout', reset: 'network' }[how])
+      const saved = Object.fromEntries(read('fail').cookies.map(cookie => [cookie.name, cookie.value]))
+      assert.deepEqual(saved, { sid: session, rt: site.site('fail').family!.cur })
+      assert.equal((await harness.service.searchResults(site.at('fail', '/search'), SPEC, { authProfile: 'fail' })).length, 5, 'the next search is logged in')
+      assert.equal(site.site('fail').revoked, 0)
+    })
+  }
+
+  it('a render of an error page does not write the state either', async () => {
+    await login('live', 'live')
+    const before = fs.readFileSync(files('live'), 'utf8')
+    const rendered = await harness.service.render(site.at('live', '/v?k=403'), [], { authProfile: 'live' })
+    assert.match(rendered.text, /forbidden/)
+    assert.equal(fs.readFileSync(files('live'), 'utf8'), before)
   })
 
   describe('searchPage', () => {

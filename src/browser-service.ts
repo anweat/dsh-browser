@@ -26,7 +26,8 @@ import { browserRuntimeCliPath, loadBrowserRuntime, opencliMajor, opencliMissing
 import { browserInstallAdvice, detectSystemBrowsers, planBrowser, type BrowserPlan, type SystemBrowser } from './system-browser.ts'
 import type { ResolvedConfig } from './config.ts'
 import { AuthProfileStore, hostAllowed, type ResolvedAuthProfile } from './auth-profiles.ts'
-import { StateFileError, readStateFile, scopeState, writeBackStateWithRetry, type SaveLedger, type StorageState, type WriteBackOutcome } from './auth-state.ts'
+import { StateFileError, readContextState, readStateFile, scopeState, writeBackStateWithRetry, type SaveLedger, type StorageState, type WriteBackOutcome } from './auth-state.ts'
+import { StateQueue, UNFINISHED, answerOfPage, answerOfSearch, lostCookies, stateFileKey, withoutLosses, type AnswerNote } from './state-use.ts'
 import { applyRuleSteps, resolveRulePack, rulePackMatches, type ResolvedRulePack } from './rule-packs.ts'
 import { runRecipe, type AnyRecipeStep, type BrowserRecipeStep, type RecipeRunResult, type RecipeStepResult, type RunRecipeOptions } from './automation.ts'
 import type { OutputSpec, Postcondition } from './automation-v2.ts'
@@ -58,6 +59,8 @@ const DEFAULT_MAX_SESSIONS = 8
 
 /** How long opening a profile waits for a closing session that is still saving the same login state. */
 const WRITE_BACK_WAIT_MS = 5_000
+/** How long a one-off operation waits for those before it on the same login state file. */
+const STATE_TURN_WAIT_MS = 60_000
 /** How long `close()` waits for login states being saved and pages being opened before it closes the browser anyway. */
 const SHUTDOWN_WAIT_MS = 10_000
 
@@ -275,9 +278,10 @@ export interface BrowserStatus {
   usageGovernor: ReturnType<UsageGovernor['snapshot']>
   /**
    * `writeBack` is the last save of a `persistState` profile in this process: `kept` means the closing context had lost
-   * every cookie, so the file was left alone. It never holds cookie names, values or paths.
+   * every cookie, so the file was left alone; `skipped` that a one-off operation got an answer that refused the login, so
+   * nothing was saved. It never holds cookie names, values or paths.
    */
-  authProfiles: { id: string; allowedDomains: string[]; persistState: boolean; writeBack?: { outcome: WriteBackOutcome | 'failed'; at: string; reason?: string } }[]
+  authProfiles: { id: string; allowedDomains: string[]; persistState: boolean; writeBack?: WriteBackReport }[]
   rulePacks: string[]
   builtinScripts: string[]
   externalUserscriptsRequireApproval: boolean
@@ -285,6 +289,9 @@ export interface BrowserStatus {
   activeUrl?: string
   activeAuthProfile?: string
 }
+
+/** The last save of a login state. `reason` says why it failed or was skipped, or why only new values were saved. */
+export interface WriteBackReport { outcome: WriteBackOutcome | 'skipped' | 'failed'; at: string; reason?: string }
 
 /** Rules-aware content extractor (runs in the page). */
 const EXTRACTOR_FN = `(ruleList) => {
@@ -484,6 +491,10 @@ interface HeldContext {
   profile?: ResolvedAuthProfile
   /** What a `persistState` context loaded, to tell at the end what it changed (see auth-state.ts). */
   baseline?: StorageState
+  /** One-off operations: what the site answered, which decides how much of the state is saved. Absent for a session's context: everything is. */
+  answer?: AnswerNote
+  /** One-off operations: gives up the turn on the state file. */
+  release?: () => void
   /** Set once it is being ended: its login state saved, then the context closed. Rejects when the save failed. */
   ended?: Promise<void>
 }
@@ -606,7 +617,9 @@ export class BrowserService {
   /** The contexts that are not being ended yet, one-off ones included: `close()` has to save and close them. */
   private readonly contexts = new Set<any>()
   /** Login states being saved. A save whose lease has ended writes nothing and reports nothing any more. */
-  private readonly saves = new Map<Promise<void>, { profile: string; file: string; lease: Lease }>()
+  private readonly saves = new Map<Promise<void>, { profile: string; key: string; lease: Lease }>()
+  /** Turns of one-off operations on a state file, from reading it until their own save is done. */
+  private stateTurns = new StateQueue()
   /** Order in which contexts were ended, and per state file which of its entries the saves under way have changed. */
   private saveClock = 0
   private readonly ledgers = new Map<string, SaveLedger>()
@@ -617,8 +630,9 @@ export class BrowserService {
   private shutdown?: Promise<void>
   private readonly shutdownWaitMs: number = SHUTDOWN_WAIT_MS
   private readonly writeBackWaitMs: number = WRITE_BACK_WAIT_MS
+  private readonly stateTurnWaitMs: number = STATE_TURN_WAIT_MS
   /** Last save per auth profile id, for `runtime.status`. */
-  private readonly lastWriteBack = new Map<string, { outcome: WriteBackOutcome | 'failed'; at: string; reason?: string }>()
+  private readonly lastWriteBack = new Map<string, WriteBackReport>()
   /** Per-session exploration journals (see src/journal.ts). Released with the session, never written to disk. */
   private readonly journals = new Map<string, SessionJournal>()
   /** How many sessions may hold a context+page at once before LRU eviction. */
@@ -1026,11 +1040,15 @@ export class BrowserService {
    * A context with the login state and rule pack the options resolve to. Without a `url` (a page opened blank) there is
    * no host to check the profile against: its state is loaded all the same, still cut to its domains, and the first
    * navigation through the service checks the host. It is created for `lease`, which is checked after every wait, as is
-   * whether the profile is still what it was; a context that exists by then is closed.
+   * whether the profile is still what it was; a context that exists by then is closed. `signal` cancels the call.
+   *
+   * One-off operations (not `interactive`) on a `persistState` file take turns: the turn starts before the file is read
+   * and ends when {@link endContext} has saved the state, so two of them never use the same one-time token. It is taken
+   * before any slot of the usage governor, which navigation asks for later.
    */
-  private async transientContext(url: string | undefined, opts: { authProfile?: string; rulePack?: string; anonymous?: boolean; context?: ContextOptions; interactive?: boolean; lease?: Lease } = {}): Promise<CreatedContext> {
+  private async transientContext(url: string | undefined, opts: { authProfile?: string; rulePack?: string; anonymous?: boolean; context?: ContextOptions; interactive?: boolean; lease?: Lease; signal?: AbortSignal } = {}): Promise<CreatedContext> {
     if (url !== undefined) assertHttpUrl(url)
-    const lease = opts.lease ?? this.life
+    const lease = new Lease(opts.lease ?? this.life, opts.signal)
     lease.check()
     this.refreshPolicy()
     const profileId = opts.anonymous ? undefined : (opts.authProfile ?? this.config.defaultAuthProfile)
@@ -1040,57 +1058,73 @@ export class BrowserService {
       if (profile && this.profileLost(profile)) throw new Error(`auth profile ${profile.id} has been changed or removed while this call was running; nothing more is done with its login state`)
     }
     const rulePack = url === undefined ? undefined : resolveRulePack(this.config.rulePacks, opts.rulePack, url)
-    if (profile?.persistState && await this.savesSettled(profile.storageStatePath)) {
-      lease.check()
-      // The policy may have changed during the wait.
-      this.refreshPolicy()
-      profile = this.authProfiles.resolve(profile.id, url)
-    }
-    const stateOptions = profile
-      ? storageStateOptions(profile.storageStatePath, `auth profile ${profile.id}`, profile.persistState)
-      : (!opts.anonymous ? storageStateOptions(this.config.storageStatePath, 'global') : {})
-    let scopedState: StorageState | undefined
-    if (profile && stateOptions.storageState) {
-      try {
-        scopedState = scopeState(readStateFile(profile.storageStatePath), profile.allowedDomains)
-      } catch (error) {
-        throw error instanceof StateFileError ? new Error(`auth profile ${profile.id} storageState file ${error.message}`) : error
-      }
-    }
-    const applied = opts.context ?? this.config.contextDefaults
-    const contextOptions = { ...stateOptions, ...(scopedState ? { storageState: scopedState } : {}), ...this.contextCreationOptions(applied, opts.interactive === true) }
-    let context: any
-    for (let attempt = 0; attempt < 2; attempt++) {
-      check()
-      const browser = await this.ensure()
-      check()
-      try {
-        context = await browser.newContext(contextOptions)
-        break
-      } catch (error) {
-        check()
-        if (attempt > 0 || this.browserConnected(browser)) throw error
-        this.handleBrowserDisconnected(browser)
-      }
-    }
-    if (!context) throw new Error('dsh-browser: browser context could not be created after reconnecting')
-    const held: HeldContext = profile ? { profile } : {}
+    let release = () => {}
     try {
-      check()
-      if (rulePack?.initScriptPath) await context.addInitScript({ path: rulePack.initScriptPath })
-      if (profile?.persistState) {
-        // The cookies as the browser took them: it drops expired ones and adjusts others, which is no change of ours.
-        const cookies = await context.cookies()
-        held.baseline = scopeState({ cookies, origins: scopedState?.origins }, profile.allowedDomains)
+      // The policy may change during each wait, and with it the file.
+      const resolveAgain = () => {
+        lease.check()
+        this.refreshPolicy()
+        profile = this.authProfiles.resolve(profile!.id, url)
       }
-      check()
+      while (opts.interactive !== true && profile?.persistState) {
+        const { id } = profile
+        const key = stateFileKey(profile.storageStatePath)
+        release = await this.stateTurns.take(key, lease, this.stateTurnWaitMs, () => new Error(`dsh-browser: the login state of auth profile ${id} is in use by other operations for more than ${Math.round(this.stateTurnWaitMs / 1000)} s; try again when they have finished`))
+        resolveAgain()
+        if (profile.persistState && stateFileKey(profile.storageStatePath) === key) break
+        release()
+        release = () => {}
+      }
+      if (profile?.persistState && await this.savesSettled(profile.storageStatePath)) resolveAgain()
+      const stateOptions = profile
+        ? storageStateOptions(profile.storageStatePath, `auth profile ${profile.id}`, profile.persistState)
+        : (!opts.anonymous ? storageStateOptions(this.config.storageStatePath, 'global') : {})
+      let scopedState: StorageState | undefined
+      if (profile && stateOptions.storageState) {
+        try {
+          scopedState = scopeState(readStateFile(profile.storageStatePath), profile.allowedDomains)
+        } catch (error) {
+          throw error instanceof StateFileError ? new Error(`auth profile ${profile.id} storageState file ${error.message}`) : error
+        }
+      }
+      const applied = opts.context ?? this.config.contextDefaults
+      const contextOptions = { ...stateOptions, ...(scopedState ? { storageState: scopedState } : {}), ...this.contextCreationOptions(applied, opts.interactive === true) }
+      let context: any
+      for (let attempt = 0; attempt < 2; attempt++) {
+        check()
+        const browser = await this.ensure()
+        check()
+        try {
+          context = await browser.newContext(contextOptions)
+          break
+        } catch (error) {
+          check()
+          if (attempt > 0 || this.browserConnected(browser)) throw error
+          this.handleBrowserDisconnected(browser)
+        }
+      }
+      if (!context) throw new Error('dsh-browser: browser context could not be created after reconnecting')
+      const held: HeldContext = { ...profile ? { profile } : {}, ...opts.interactive ? {} : { answer: UNFINISHED }, release }
+      try {
+        check()
+        if (rulePack?.initScriptPath) await context.addInitScript({ path: rulePack.initScriptPath })
+        if (profile?.persistState) {
+          // The cookies as the browser took them: it drops expired ones and adjusts others, which is no change of ours.
+          const cookies = await context.cookies()
+          held.baseline = scopeState({ cookies, origins: scopedState?.origins }, profile.allowedDomains)
+        }
+        check()
+      } catch (error) {
+        await context.close().catch(() => {})
+        throw error
+      }
+      this.held.set(context, held)
+      this.contexts.add(context)
+      return { context, contextOptions: applied, claim: { check, signal: lease.signal }, ...profile ? { profile } : {}, ...rulePack ? { rulePack } : {} }
     } catch (error) {
-      await context.close().catch(() => {})
+      release()
       throw error
     }
-    this.held.set(context, held)
-    this.contexts.add(context)
-    return { context, contextOptions: applied, claim: { check, signal: lease.signal }, ...profile ? { profile } : {}, ...rulePack ? { rulePack } : {} }
   }
 
   /** The page of a one-off context. */
@@ -1103,6 +1137,23 @@ export class BrowserService {
   }
 
   /**
+   * Note what the site answered a one-off operation, which decides what {@link save} writes. Without a note the
+   * operation did not finish. Whether the page is a login or captcha wall is only read when there is a login to lose.
+   */
+  private async noteAnswer(context: any, page: any, status: number): Promise<void> {
+    const held = this.held.get(context)
+    if (!held?.answer || !held.profile?.persistState) return
+    let wall = false
+    if (held.baseline?.cookies.length) {
+      try {
+        const sample = normalizeSample(await page.evaluate(signalsExpression({ item: 'dsh-browser-none', title: '', link: '' })))
+        wall = !!sample && (sample.captcha || sample.login)
+      } catch { /* the page is gone or moving: its status has to do */ }
+    }
+    held.answer = answerOfPage(status, wall)
+  }
+
+  /**
    * End a context, once: save the login state if it holds one (see {@link save}), then close it. A failed save rejects, so
    * it is never reported as success; the context is closed all the same.
    */
@@ -1112,9 +1163,12 @@ export class BrowserService {
     this.held.set(context, held)
     this.contexts.delete(context)
     const { profile } = held
-    const saved = profile?.persistState ? this.save(context, profile, held.baseline, page) : Promise.resolve(page?.close()).catch(() => {})
+    const saved = profile?.persistState ? this.save(context, profile, held, page) : Promise.resolve(page?.close()).catch(() => {})
     held.ended = (async () => {
-      try { await saved } finally { await context.close().catch(() => {}) }
+      try { await saved } finally {
+        held.release?.()
+        await context.close().catch(() => {})
+      }
     })()
     // Whoever waits for it gets the failure; nobody has to.
     held.ended.catch(() => {})
@@ -1125,19 +1179,26 @@ export class BrowserService {
    * Merge what a `persistState` context changed into the state file (see auth-state.ts). A failure leaves the file as it
    * was. Settles when the state is saved, which is all that other openings and `close()` have to wait for.
    *
+   * For a one-off operation the site's answer decides (see {@link AnswerNote}): refused, nothing is written; a temporary
+   * failure, only new values are; a login or captcha page that took cookies away counts as refused.
+   *
    * Each save has its own lease: once `close()` has given it up and said so, it must not write, retry or report.
    */
-  private save(context: any, profile: ResolvedAuthProfile, baseline: StorageState = { cookies: [], origins: [] }, page?: any): Promise<void> {
+  private save(context: any, profile: ResolvedAuthProfile, { baseline = { cookies: [], origins: [] }, answer = { kind: 'normal' } }: HeldContext, page?: any): Promise<void> {
     const lease = new Lease()
     const file = path.resolve(profile.storageStatePath)
-    const ledger: SaveLedger = this.ledgers.get(file) ?? new Map()
-    this.ledgers.set(file, ledger)
+    const key = stateFileKey(file)
+    const ledger: SaveLedger = this.ledgers.get(key) ?? new Map()
+    this.ledgers.set(key, ledger)
+    const report = (outcome: WriteBackReport['outcome'], reason?: string) => void this.lastWriteBack.set(profile.id, { outcome, at: new Date().toISOString(), ...reason ? { reason } : {} })
     const turn = { order: ++this.saveClock, ledger }
     const done = (async () => {
       if (page) await page.close().catch(() => {})
+      if (answer.kind === 'refused') return report('skipped', answer.reason)
       let state: StorageState
       try {
-        state = await context.storageState()
+        const read = await readContextState(context)
+        state = { ...scopeState(read.state, profile.allowedDomains), databasesRead: read.databasesRead }
       } catch (error) {
         lease.check()
         // A crashed browser cannot provide state. That must not stop the session from opening again, so it is only recorded;
@@ -1147,19 +1208,22 @@ export class BrowserService {
         if (closed && !this.life.ended) return
         throw failure
       }
+      lease.check()
+      if (answer.kind === 'normal' && answer.wall && lostCookies(baseline, state)) return report('skipped', 'a login or captcha page, and the state lost cookies')
+      if (answer.kind === 'failed') state = withoutLosses(baseline, state)
       try {
-        const outcome = await writeBackStateWithRetry(file, profile.allowedDomains, baseline, scopeState(state, profile.allowedDomains), { turn, check: () => lease.check() })
-        this.lastWriteBack.set(profile.id, { outcome, at: new Date().toISOString() })
+        const outcome = await writeBackStateWithRetry(file, profile.allowedDomains, baseline, state, { turn, check: () => lease.check() })
+        report(outcome, answer.kind === 'failed' ? `only new values are saved: ${answer.reason}` : undefined)
       } catch (error) {
         lease.check()
         throw this.saveFailed(profile.id, error instanceof StateFileError ? 'the state file ' + error.message : 'unexpected error')
       }
     })()
-    this.saves.set(done, { profile: profile.id, file, lease })
+    this.saves.set(done, { profile: profile.id, key, lease })
     const forget = () => {
       this.saves.delete(done)
       // Only a save that is still under way can land late; one that starts from here on is the newest.
-      if (this.ledgers.get(file) === ledger && ![...this.saves.values()].some(save => save.file === file)) this.ledgers.delete(file)
+      if (this.ledgers.get(key) === ledger && ![...this.saves.values()].some(save => save.key === key)) this.ledgers.delete(key)
     }
     done.then(forget, forget)
     return done
@@ -1173,7 +1237,8 @@ export class BrowserService {
 
   /** Wait (bounded) for login states being saved to one file. Says whether there was anything to wait for. */
   private async savesSettled(file: string): Promise<boolean> {
-    const pending = [...this.saves].filter(([, save]) => save.file === path.resolve(file)).map(([done]) => done)
+    const key = stateFileKey(file)
+    const pending = [...this.saves].filter(([, save]) => save.key === key).map(([done]) => done)
     await settleWithin(pending, this.writeBackWaitMs)
     return pending.length > 0
   }
@@ -1193,11 +1258,12 @@ export class BrowserService {
     else signal?.addEventListener('abort', onAbort)
     try {
       page.setDefaultTimeout(20_000)
-      await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: 25_000 }, session.claim, signal)
+      const response = await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: 25_000 }, session.claim, signal)
       await page.waitForLoadState('networkidle', { timeout: 8_000 }).catch(() => {})
       await applyRuleSteps(page, session.rulePack)
       if (opts.waitMs) await page.waitForTimeout(opts.waitMs)
       const data = await evaluateExtractor(page, rules)
+      await this.noteAnswer(session.context, page, Number(response?.status?.() ?? 0))
       return {
         title: String(data.title ?? ''),
         text: capText(String(data.text ?? '').replace(/\n{3,}/g, '\n\n').trim(), opts.maxChars ?? 200_000),
@@ -1223,19 +1289,20 @@ export class BrowserService {
     const onAbort = () => void page.close().catch(() => {})
     if (signal?.aborted) onAbort()
     else signal?.addEventListener('abort', onAbort)
-    fs.mkdirSync(opts.outDir, { recursive: true })
     const stamp = Date.now() + '-' + uid().slice(0, 8)
     const screenshotPath = opts.screenshot === false ? undefined : path.join(opts.outDir, stamp + '.png')
     const htmlPath = path.join(opts.outDir, stamp + '.html')
     try {
+      fs.mkdirSync(opts.outDir, { recursive: true })
       page.setDefaultTimeout(25_000)
-      await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: 30_000 }, session.claim, signal)
+      const response = await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: 30_000 }, session.claim, signal)
       await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => {})
       await applyRuleSteps(page, session.rulePack)
       if (screenshotPath) await page.screenshot({ path: screenshotPath, fullPage: true })
       const html = await page.content()
       fs.writeFileSync(htmlPath, html, 'utf8')
       const data = await evaluateExtractor(page, rules)
+      await this.noteAnswer(session.context, page, Number(response?.status?.() ?? 0))
       return {
         title: String(data.title ?? ''),
         text: capText(String(data.text ?? '').replace(/\n{3,}/g, '\n\n').trim(), opts.maxChars ?? 200_000),
@@ -1277,6 +1344,8 @@ export class BrowserService {
     if (signal?.aborted) onAbort()
     else signal?.addEventListener('abort', onAbort)
     const finish = (verdict: Pick<SearchPageResult, 'state' | 'detail'>, items: SearchItem[] = [], status?: number): SearchPageResult => {
+      const held = this.held.get(session.context)
+      if (held) held.answer = answerOfSearch(verdict.state)
       const finalUrl = page.isClosed?.() ? undefined : stripUrl(page.url())
       return { state: verdict.state, items, tookMs: Date.now() - started, ...status ? { status } : {}, ...finalUrl ? { finalUrl } : {}, detail: verdict.detail, ...session.profile ? { authProfile: session.profile.id } : {} }
     }
@@ -1583,7 +1652,7 @@ export class BrowserService {
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       page.setDefaultTimeout(30_000)
-      await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: 30_000 }, session.claim, signal)
+      const response = await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: 30_000 }, session.claim, signal)
       await page.waitForLoadState('networkidle', { timeout: 8_000 }).catch(() => {})
       await applyRuleSteps(page, session.rulePack)
       const finalValidation = validateUserscript(source, page.url())
@@ -1596,6 +1665,7 @@ export class BrowserService {
         }, timeoutMs)
       })
       const executed = await Promise.race([executeUserscript(page, source, 100_000, opts.inputs), timeout])
+      await this.noteAnswer(session.context, page, Number(response?.status?.() ?? 0))
       return {
         url: page.url(),
         name: validation.metadata.name,
@@ -1689,9 +1759,9 @@ export class BrowserService {
     return this.inSession(opts, (state, call) => this.ensurePageIn(state, call, targetUrl, opts))
   }
 
-  /** Navigate a session's page and let it settle, rule steps included. `landed` runs before any rule does. */
-  private async load(page: any, url: string, state: SessionState, lease: Lease, opts: { waitMs?: number; signal?: AbortSignal; landed?: () => void } = {}): Promise<void> {
-    await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: 30_000 }, lease, opts.signal)
+  /** Navigate a session's page and let it settle, rule steps included; the main document's status. `landed` runs before any rule does. */
+  private async load(page: any, url: string, state: SessionState, lease: Lease, opts: { waitMs?: number; signal?: AbortSignal; landed?: () => void } = {}): Promise<number> {
+    const response = await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: 30_000 }, lease, opts.signal)
     lease.check()
     opts.landed?.()
     await page.waitForLoadState('networkidle', { timeout: 8_000 }).catch(() => {})
@@ -1699,6 +1769,7 @@ export class BrowserService {
     await applyRuleSteps(page, state.rulePack)
     if (opts.waitMs) await page.waitForTimeout(opts.waitMs)
     lease.check()
+    return Number(response?.status?.() ?? 0)
   }
 
   /**
@@ -2562,8 +2633,11 @@ export class BrowserService {
       state.context.on('page', (opened: any) => { if (state.context) this.trackPage(state, opened) })
       state.page = await state.context.newPage()
       this.trackPage(state, state.page)
-      await this.startRecipe(state.page, state, lease, opts)
-      return await this.runRecipeOn(state.page, state, lease, steps, opts)
+      const { context, page } = state
+      const status = await this.startRecipe(page, state, lease, opts)
+      const result = await this.runRecipeOn(page, state, lease, steps, opts)
+      await this.noteAnswer(context, page, status)
+      return result
     } finally {
       await this.releasePage(state).catch(() => {})
     }
@@ -2577,10 +2651,10 @@ export class BrowserService {
     if (state.rulePack && !rulePackMatches(this.config.rulePacks, state.rulePack.id, hostname)) throw new Error(`rule pack ${state.rulePack.id} is not allowed for ${hostname}`)
   }
 
-  private async startRecipe(page: any, state: SessionState, lease: Lease, opts: { url?: string; waitMs?: number; signal?: AbortSignal }): Promise<void> {
-    if (!opts.url) return
+  private async startRecipe(page: any, state: SessionState, lease: Lease, opts: { url?: string; waitMs?: number; signal?: AbortSignal }): Promise<number> {
+    if (!opts.url) return 0
     page.setDefaultTimeout(30_000)
-    await this.load(page, opts.url, state, lease, opts)
+    return this.load(page, opts.url, state, lease, opts)
   }
 
   private async runRecipeOn(page: any, state: SessionState, lease: Lease, steps: readonly AnyRecipeStep[], opts: Parameters<BrowserService['recipe']>[1] & object): Promise<RecipeServiceResult> {
@@ -2770,6 +2844,8 @@ export class BrowserService {
       }
       this.saves.clear()
       this.ledgers.clear()
+      // A turn that was never given back (a save that hangs) has no say any more: what it might write has been called off.
+      this.stateTurns = new StateQueue()
       const b = this.browser
       this.browser = undefined
       this.launching = undefined

@@ -15,6 +15,27 @@ dsh plugin --profile <name> add @anweat/dsh-browser@<版本>
 
 DSH Desktop 上的升级方式见 [README 的 Desktop 安装](README.md#安装)。
 
+## 未发布
+
+**摘要**：补上原定随 0.3.0 发布的内容：搜索页带状态判断、OpenCLI 2.x、登录档案按平台管理和登录策略。`engines.dsh` 和 DSH peer 范围不变。
+
+**行为变化（升级前先看）**：
+
+| 场景 | 0.3.2 | 现在 |
+|---|---|---|
+| 几个一次性操作（render、snapshot、搜索、脚本、隔离配方）同时用一个 `persistState` 文件 | 并行，各自载入同一份登录态 | 按文件排队，后一个用前一个保存的结果；最多等 60 秒，超时报 `RATE_LIMITED` |
+| 一次性操作时站点不接受登录（401、403、登录页、验证码、被拦截） | 照常保存，可能存下匿名状态 | 什么都不写，`writeBack` 记 `skipped` 和原因 |
+| 一次性操作遇到临时故障（429、5xx、超时、断网） | 照常保存，丢掉的 cookie 也从文件里删 | 新换发的值照常保存，丢掉的不删 |
+| 登录信息放在 IndexedDB 里 | 不采集 | `persistState` 回写时采集，按数据库合并，上限 5 MiB |
+| 可选 peer `@jackwener/opencli` | 只支持 1.x | `>=1.8.0 <3` |
+
+**改了什么**
+
+- **`searchPage`**：和 `searchResults` 用同一套抓取，另外返回 `state`（`ok` / `empty` / `needs_login` / `captcha` / `blocked` / `rate_limited` / `layout_changed` / `site_error` / `network` / `timeout` 等）、状态码和原因，不再把登录页当成“没有结果”。
+- **OpenCLI 1.8 和 2.x 都支持**；`runtime.status` 和 standalone 的 `browser.index` 显示 `opencliVersion`，装了不支持的版本时给出 `opencliUnsupported`。
+
+**已知限制**：交互会话不参加上面的排队，和一次性操作同时用一个档案时，仍可能用到同一个一次性 token。见[登录态复用](docs/guide/login-and-opencli.md#persiststate-怎么回写)。
+
 ## 0.3.2（2026-12-16）
 
 **摘要**：0.3.2 修复登录态丢失（[#61](https://github.com/anweat/dsh-browser/issues/61) 的第 1–5、7–9 条）：多个会话共用一个登录档案、会话被挤掉、打开中途被关闭时，保存的登录不再被覆盖或丢掉。另外给 `script.evaluate` 加了两种可选的自动放行（[#60](https://github.com/anweat/dsh-browser/issues/60)），**都默认关闭**。支持的宿主与 0.3.1 相同，原有配置键不变。**谁应该升级**：用 `authProfiles` 加 `persistState` 的用户；其他用户按需升级。**升级前请先看下面的“行为变化”**。
