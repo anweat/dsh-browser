@@ -70,6 +70,11 @@ function assertHttpUrl(url: string): void {
   if (!['http:', 'https:'].includes(new URL(url).protocol)) throw new Error('browser navigation requires an HTTP(S) URL')
 }
 
+/** `url` when it is an HTTP(S) address. */
+function httpAddress(url: unknown): string | undefined {
+  try { return ['http:', 'https:'].includes(new URL(String(url)).protocol) ? String(url) : undefined } catch { return undefined }
+}
+
 /** Wait for all promises to settle, at most `ms`. Never rejects; false when the time ran out. */
 async function settleWithin(promises: readonly Promise<unknown>[], ms: number): Promise<boolean> {
   if (!promises.length) return true
@@ -112,7 +117,7 @@ export interface RenderResult {
   text: string
   html: string
   usedRule?: string
-  /** The HTTP status of the page that was loaded (an error page is returned, not thrown). Only present for a call honored as `pacedBy: 'caller'`, so the usual result shape is unchanged. */
+  /** The HTTP status that ended the navigation: after redirects that of the host they led to, which need not be the one that was asked; a page that moved on by script afterwards (`finalUrl`) does not change it. An error page is returned, not thrown. Only present for a call honored as `pacedBy: 'caller'`, so the usual result shape is unchanged. */
   status?: number
   /** See {@link landedUrl}. */
   finalUrl?: string
@@ -1085,17 +1090,20 @@ export class BrowserService {
     const ended = signal ? AbortSignal.any([signal, claim.signal]) : claim.signal
     const go = () => { claim.check(); claim.answer?.opening(url); return page.goto(url, options) }
     let response: any
+    /** Where the last attempt ended: the host whose answer it was, not always the one that was asked. */
+    let landed: string | undefined
     for (let attempt = 0; attempt <= this.usageGovernor.policy.retryLimit; attempt++) {
-      try { response = await this.usageGovernor.run(url, go, ended, { skipHost: callerPaced }) } catch (error) {
+      try { response = await this.usageGovernor.run(url, go, ended, { skipHost: callerPaced, ...landed ? { leadsTo: landed } : {} }) } catch (error) {
         claim.check()
         throw error
       }
       const status = Number(response?.status?.() ?? 0)
       claim.answer?.document(status)
-      if (status >= 200 && status < 400) this.usageGovernor.noteResponse(url, status)
+      landed = httpAddress(response?.url?.())
+      if (status >= 200 && status < 400) this.usageGovernor.noteLanding(url, landed, status)
       // A redirect that ends outside the login file's domains is not the caller's to pace: from here on the usual limits apply.
       if (pacing && callerPaced) {
-        if (this.callerPaced(String(response?.url?.() ?? url), pacing)) return response
+        if (this.callerPaced(landed ?? url, pacing)) return response
         callerPaced = false
       }
       if (![429, 502, 503, 504].includes(status)) return response
@@ -1103,7 +1111,7 @@ export class BrowserService {
       const retryAfterMs = /^\d+(?:\.\d+)?$/.test(rawRetryAfter)
         ? Number(rawRetryAfter) * 1000
         : (Number.isFinite(Date.parse(rawRetryAfter)) ? Math.max(Date.parse(rawRetryAfter) - Date.now(), 0) : undefined)
-      this.usageGovernor.noteResponse(url, status, retryAfterMs)
+      this.usageGovernor.noteLanding(url, landed, status, retryAfterMs)
       if (attempt === this.usageGovernor.policy.retryLimit) return response
     }
     return response
@@ -2646,10 +2654,11 @@ export class BrowserService {
     try {
       const response: any = await this.usageGovernor.run(url, () => { check(); return context.request.get(url, { timeout: timeoutMs, failOnStatusCode: false }) }, signal)
       const status = Number(response.status?.() ?? 0)
-      if (status >= 200 && status < 400) this.usageGovernor.noteResponse(url, status)
+      const landed = httpAddress(response.url?.())
+      if (status >= 200 && status < 400) this.usageGovernor.noteLanding(url, landed, status)
       else if ([429, 502, 503, 504].includes(status)) {
         const retryAfter = String(response.headers?.()?.['retry-after'] ?? '')
-        this.usageGovernor.noteResponse(url, status, /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : undefined)
+        this.usageGovernor.noteLanding(url, landed, status, /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : undefined)
       }
       if (!response.ok()) throw new Error(`the server answered HTTP ${status}`)
       const finalUrl = String(response.url?.() ?? url)

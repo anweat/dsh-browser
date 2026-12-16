@@ -39,7 +39,7 @@ export interface SearchPageResult {
   /** Only `ok` has items; same shape as `searchResults`. */
   items: SearchItem[]
   tookMs: number
-  /** HTTP status of the main document. */
+  /** HTTP status that ended the navigation: after redirects that of the host they led to, which need not be the one that was asked. */
   status?: number
   /** Final URL without query and hash. */
   finalUrl?: string

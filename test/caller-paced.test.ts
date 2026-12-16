@@ -12,7 +12,7 @@ import { BrowserService } from '../src/browser-service.ts'
 
 const TIMEOUT = { timeout: 20_000 }
 
-function setup(status: number, landed?: string) {
+function setup(status: number, landed?: string, usagePolicy: Record<string, number> = { minDelayMs: 500, burst: 1, maxConcurrency: 2, retryLimit: 2, backoffBaseMs: 1, cooldownMs: 100 }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-paced-'))
   const state = path.join(dir, 's.json')
   fs.writeFileSync(state, JSON.stringify({ cookies: [], origins: [] }))
@@ -20,7 +20,7 @@ function setup(status: number, landed?: string) {
   const gate: { wait?: Promise<void> } = {}
   const svc = new BrowserService(resolveConfig({
     enabled: true, snapshotDir: dir,
-    usagePolicy: { minDelayMs: 500, burst: 1, maxConcurrency: 2, retryLimit: 2, backoffBaseMs: 1, cooldownMs: 100 },
+    usagePolicy,
     authProfiles: { own: { storageStatePath: state, allowedDomains: ['own.test'] } },
   } as never))
   ;(svc as any).browser = {
@@ -129,6 +129,34 @@ test('a redirect that ends outside the login file\'s domains is not caller-paced
     assert.equal((within.svc as any).usageGovernor.snapshot().backoffEvents, 0, name)
     await within.svc.close()
   }
+})
+
+test('after a redirect to another host the pressure is that host\'s: its cooldown holds the retry, the host that redirected stays free', TIMEOUT, async () => {
+  const pressure = (t: ReturnType<typeof setup>, url: string) => { const { consecutiveFailures, blockedUntil } = (t.svc as any).usageGovernor.host(url).state; return [consecutiveFailures, blockedUntil > 0] }
+  const calls: Record<string, (t: ReturnType<typeof setup>) => Promise<unknown>> = {
+    render: t => t.svc.render(URL_OWN, [], { authProfile: 'own', pacedBy: 'caller' }),
+    'render without pacedBy': t => t.svc.render(URL_OWN, [], {}),
+    snapshot: t => t.svc.snapshot(URL_OWN, [], { outDir: t.dir, screenshot: false }),
+    searchPage: t => t.svc.searchPage(URL_OWN, { item: 'li', title: 'a', link: 'a' }, {}),
+  }
+  for (const [name, call] of Object.entries(calls)) {
+    const t = setup(503, 'https://sso.other.test/busy', { minDelayMs: 0, burst: 20, retryLimit: 1, backoffBaseMs: 300, cooldownMs: 5_000 })
+    await call(t)
+    assert.equal(t.gotos.length, 2, name)
+    assert.ok(t.gotos[1]! - t.gotos[0]! >= 290, `${name}: the retry waits for the host that is under pressure, ${t.gotos[1]! - t.gotos[0]!} ms`)
+    assert.deepEqual(pressure(t, 'https://sso.other.test/'), [2, true], name + ': both 503 are counted for the host that answered them')
+    assert.deepEqual(pressure(t, URL_OWN), [0, false], name + ': the host that only redirected has none')
+    await t.svc.close()
+  }
+})
+
+test('an answer after a redirect clears the failures of every host that took part', TIMEOUT, async () => {
+  const t = setup(200, 'https://sso.other.test/in', { minDelayMs: 0, burst: 20, backoffBaseMs: 1, cooldownMs: 100 })
+  const governor = (t.svc as any).usageGovernor
+  for (const url of [URL_OWN, 'https://sso.other.test/']) governor.noteResponse(url, 503)
+  await t.svc.render(URL_OWN, [], {})
+  for (const url of [URL_OWN, 'https://sso.other.test/']) assert.equal(governor.host(url).state.consecutiveFailures, 0, url)
+  await t.svc.close()
 })
 
 test('the per-host delay is skipped only when honored', TIMEOUT, async () => {
