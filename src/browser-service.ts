@@ -27,7 +27,7 @@ import { browserInstallAdvice, detectSystemBrowsers, planBrowser, type BrowserPl
 import type { ResolvedConfig } from './config.ts'
 import { type AuthProfileConfig, AuthProfileStore, hostAllowed, type ResolvedAuthProfile } from './auth-profiles.ts'
 import { StateFileError, readContextState, readStateFile, scopeState, writeBackStateWithRetry, type SaveLedger, type StorageState, type WriteBackOutcome } from './auth-state.ts'
-import { StateQueue, UNFINISHED, answerOfPage, answerOfSearch, lostCookies, stateFileKey, withoutLosses, type AnswerNote } from './state-use.ts'
+import { AnswerRecord, StateQueue, answerOfSearch, lostCookies, stateFileKey, withoutLosses, type AnswerNote } from './state-use.ts'
 import { applyRuleSteps, resolveRulePack, rulePackMatches, type ResolvedRulePack } from './rule-packs.ts'
 import { runRecipe, type AnyRecipeStep, type BrowserRecipeStep, type RecipeRunResult, type RecipeStepResult, type RunRecipeOptions } from './automation.ts'
 import type { OutputSpec, Postcondition } from './automation-v2.ts'
@@ -80,6 +80,19 @@ async function settleWithin(promises: readonly Promise<unknown>[], ms: number): 
   ])
   clearTimeout(timer)
   return settled
+}
+
+/** How long one look at a page may take: a script that never returns must not hold a login file. */
+const PAGE_READ_MS = 5_000
+
+/** `page.evaluate` has no time limit of its own. */
+async function evaluateWithin(page: any, expression: string, ms: number): Promise<unknown> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const read = Promise.resolve(page.evaluate(expression))
+  read.catch(() => {})
+  try {
+    return await Promise.race([read, new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error('the page did not answer in time')), ms) })])
+  } finally { clearTimeout(timer) }
 }
 
 export interface RenderRule {
@@ -515,8 +528,8 @@ interface HeldContext {
   profile?: ResolvedAuthProfile
   /** What a `persistState` context loaded, to tell at the end what it changed (see auth-state.ts). */
   baseline?: StorageState
-  /** One-off operations: what the site answered, which decides how much of the state is saved. Absent for a session's context: everything is. */
-  answer?: AnswerNote
+  /** One-off operations on a `persistState` file: what the site answered so far, which decides how much of the state is saved. Absent for a session's context: everything is. */
+  answer?: AnswerRecord
   /** One-off operations: gives up the turn on the state file. */
   release?: () => void
   /** Set once it is being ended: its login state saved, then the context closed. Rejects when the save failed. */
@@ -529,8 +542,11 @@ interface CreatedContext {
   profile?: ResolvedAuthProfile
   rulePack?: ResolvedRulePack
   contextOptions: ContextOptions
-  claim: Claim
+  claim: NavigationClaim
 }
+
+/** What a navigation checks before it starts, and where it notes what the site answered (one-off operations only). */
+type NavigationClaim = Claim & { answer?: AnswerRecord }
 
 interface EnsuredPage {
   page: any
@@ -1058,10 +1074,10 @@ export class BrowserService {
   }
 
   /** `claim` is checked when the site's turn has come, and for every retry: the wait can be long. */
-  private async navigate(page: any, url: string, options: Record<string, unknown>, claim: Claim, signal?: AbortSignal, pacing?: Pacing): Promise<any> {
+  private async navigate(page: any, url: string, options: Record<string, unknown>, claim: NavigationClaim, signal?: AbortSignal, pacing?: Pacing): Promise<any> {
     let callerPaced = !!pacing
     const ended = signal ? AbortSignal.any([signal, claim.signal]) : claim.signal
-    const go = () => { claim.check(); return page.goto(url, options) }
+    const go = () => { claim.check(); claim.answer?.opening(url); return page.goto(url, options) }
     let response: any
     for (let attempt = 0; attempt <= this.usageGovernor.policy.retryLimit; attempt++) {
       try { response = await this.usageGovernor.run(url, go, ended, { skipHost: callerPaced }) } catch (error) {
@@ -1069,6 +1085,7 @@ export class BrowserService {
         throw error
       }
       const status = Number(response?.status?.() ?? 0)
+      claim.answer?.document(status)
       if (status >= 200 && status < 400) this.usageGovernor.noteResponse(url, status)
       // A redirect that ends outside the login file's domains is not the caller's to pace: from here on the usual limits apply.
       if (pacing && callerPaced) {
@@ -1167,7 +1184,7 @@ export class BrowserService {
         }
       }
       if (!context) throw new Error('dsh-browser: browser context could not be created after reconnecting')
-      const held: HeldContext = { ...profile ? { profile } : {}, ...opts.interactive ? {} : { answer: UNFINISHED }, release }
+      const held: HeldContext = { ...profile ? { profile } : {}, ...!opts.interactive && profile?.persistState ? { answer: new AnswerRecord() } : {}, release }
       try {
         check()
         if (rulePack?.initScriptPath) await context.addInitScript({ path: rulePack.initScriptPath })
@@ -1176,6 +1193,7 @@ export class BrowserService {
           const cookies = await context.cookies()
           held.baseline = scopeState({ cookies, origins: scopedState?.origins }, profile.allowedDomains)
         }
+        if (held.answer) this.watchAnswers(context, held.answer, profile!)
         check()
       } catch (error) {
         await context.close().catch(() => {})
@@ -1183,7 +1201,7 @@ export class BrowserService {
       }
       this.held.set(context, held)
       this.contexts.add(context)
-      return { context, contextOptions: applied, claim: { check, signal: lease.signal }, ...profile ? { profile } : {}, ...rulePack ? { rulePack } : {} }
+      return { context, contextOptions: applied, claim: { check, signal: lease.signal, ...held.answer ? { answer: held.answer } : {} }, ...profile ? { profile } : {}, ...rulePack ? { rulePack } : {} }
     } catch (error) {
       release()
       throw error
@@ -1200,20 +1218,44 @@ export class BrowserService {
   }
 
   /**
-   * Note what the site answered a one-off operation, which decides what {@link save} writes. Without a note the
-   * operation did not finish. Whether the page is a login or captcha wall is only read when there is a login to lose.
+   * Note every answer the site gives a one-off operation, the moment it arrives: also those of navigations that the page,
+   * a script or a recipe step starts, and whatever becomes of the operation afterwards. What counts is the main document
+   * of the operation's own page, and of a popup when the login covers its host (a popup elsewhere says nothing about it).
    */
-  private async noteAnswer(context: any, page: any, status: number): Promise<void> {
-    const held = this.held.get(context)
-    if (!held?.answer || !held.profile?.persistState) return
-    let wall = false
-    if (held.baseline?.cookies.length) {
+  private watchAnswers(context: any, answer: AnswerRecord, profile: ResolvedAuthProfile): void {
+    let own: any
+    context.on('page', (page: any) => {
+      if (own) return
+      own = page
+      page.on('framenavigated', (frame: any) => { if (frame === page.mainFrame()) answer.movedTo(String(frame.url())) })
+    })
+    context.on('response', (response: any) => {
       try {
-        const sample = normalizeSample(await page.evaluate(signalsExpression({ item: 'dsh-browser-none', title: '', link: '' })))
-        wall = !!sample && (sample.captcha || sample.login)
-      } catch { /* the page is gone or moving: its status has to do */ }
+        if (!response.request().isNavigationRequest()) return
+        let frame: any
+        // The first document of a popup comes before its page; the call throws then.
+        try { frame = response.frame() } catch { /* a popup */ }
+        if (frame?.parentFrame()) return
+        if (frame?.page() === own || hostAllowed(new URL(response.url()).hostname, profile.allowedDomains ?? [])) answer.document(Number(response.status()))
+      } catch { /* the page is gone */ }
+    })
+  }
+
+  /**
+   * The last look of a one-off operation that ran to its end: where the page is, and whether it is a login or captcha wall
+   * (only read when there is a login to lose). An operation that does not get here was broken off.
+   */
+  private async finishAnswer(context: any, page: any, signal?: AbortSignal): Promise<void> {
+    const { answer, baseline } = this.held.get(context) ?? {}
+    if (!answer) return
+    answer.movedTo(String(page.url?.() ?? ''))
+    if (baseline?.cookies.length && answer.note.kind !== 'refused') {
+      try {
+        const sample = normalizeSample(await evaluateWithin(page, signalsExpression({ item: 'dsh-browser-none', title: '', link: '' }), PAGE_READ_MS))
+        if (sample && (sample.captcha || sample.login)) answer.add({ kind: 'normal', wall: true })
+      } catch { /* the page is gone or moving: what it answered has to do */ }
     }
-    held.answer = answerOfPage(status, wall)
+    if (!signal?.aborted) answer.finish()
   }
 
   /**
@@ -1242,12 +1284,12 @@ export class BrowserService {
    * Merge what a `persistState` context changed into the state file (see auth-state.ts). A failure leaves the file as it
    * was. Settles when the state is saved, which is all that other openings and `close()` have to wait for.
    *
-   * For a one-off operation the site's answer decides (see {@link AnswerNote}): refused, nothing is written; a temporary
+   * For a one-off operation the site's answer decides (see {@link AnswerRecord}): refused, nothing is written; a temporary
    * failure, only new values are; a login or captcha page that took cookies away counts as refused.
    *
    * Each save has its own lease: once `close()` has given it up and said so, it must not write, retry or report.
    */
-  private save(context: any, profile: ResolvedAuthProfile, { baseline = { cookies: [], origins: [] }, answer = { kind: 'normal' } }: HeldContext, page?: any): Promise<void> {
+  private save(context: any, profile: ResolvedAuthProfile, { baseline = { cookies: [], origins: [] }, answer: record }: HeldContext, page?: any): Promise<void> {
     const lease = new Lease()
     const file = path.resolve(profile.storageStatePath)
     const key = stateFileKey(file)
@@ -1257,7 +1299,8 @@ export class BrowserService {
     const turn = { order: ++this.saveClock, ledger }
     const done = (async () => {
       if (page) await page.close().catch(() => {})
-      if (answer.kind === 'refused') return report('skipped', answer.reason)
+      const refused = record?.note
+      if (refused?.kind === 'refused') return report('skipped', refused.reason)
       let state: StorageState
       try {
         const read = await readContextState(context)
@@ -1272,6 +1315,9 @@ export class BrowserService {
         throw failure
       }
       lease.check()
+      // Asked again: the page was still open while its state was read.
+      const answer: AnswerNote = record?.note ?? { kind: 'normal' }
+      if (answer.kind === 'refused') return report('skipped', answer.reason)
       if (answer.kind === 'normal' && answer.wall && lostCookies(baseline, state)) return report('skipped', 'a login or captcha page, and the state lost cookies')
       if (answer.kind === 'failed') state = withoutLosses(baseline, state)
       try {
@@ -1329,7 +1375,7 @@ export class BrowserService {
       const data = await evaluateExtractor(page, rules)
       const finalUrl = landedUrl(page)
       const status = Number(response?.status?.() ?? 0)
-      await this.noteAnswer(session.context, page, status)
+      await this.finishAnswer(session.context, page, signal)
       return {
         title: String(data.title ?? ''),
         text: capText(String(data.text ?? '').replace(/\n{3,}/g, '\n\n').trim(), opts.maxChars ?? 200_000),
@@ -1364,7 +1410,7 @@ export class BrowserService {
     try {
       fs.mkdirSync(opts.outDir, { recursive: true })
       page.setDefaultTimeout(25_000)
-      const response = await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: 30_000 }, session.claim, signal, paced ? opts : undefined)
+      await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: 30_000 }, session.claim, signal, paced ? opts : undefined)
       await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => {})
       await applyRuleSteps(page, session.rulePack)
       if (screenshotPath) await page.screenshot({ path: screenshotPath, fullPage: true })
@@ -1372,7 +1418,7 @@ export class BrowserService {
       fs.writeFileSync(htmlPath, html, 'utf8')
       const data = await evaluateExtractor(page, rules)
       const finalUrl = landedUrl(page)
-      await this.noteAnswer(session.context, page, Number(response?.status?.() ?? 0))
+      await this.finishAnswer(session.context, page, signal)
       return {
         title: String(data.title ?? ''),
         text: capText(String(data.text ?? '').replace(/\n{3,}/g, '\n\n').trim(), opts.maxChars ?? 200_000),
@@ -1416,8 +1462,6 @@ export class BrowserService {
     if (signal?.aborted) onAbort()
     else signal?.addEventListener('abort', onAbort)
     const finish = (verdict: Pick<SearchPageResult, 'state' | 'detail'>, items: SearchItem[] = [], status?: number): SearchPageResult => {
-      const held = this.held.get(session.context)
-      if (held) held.answer = answerOfSearch(verdict.state)
       const finalUrl = page.isClosed?.() ? undefined : stripUrl(page.url())
       return { state: verdict.state, items, tookMs: Date.now() - started, ...status ? { status } : {}, ...finalUrl ? { finalUrl } : {}, detail: verdict.detail, ...session.profile ? { authProfile: session.profile.id } : {} }
     }
@@ -1429,7 +1473,9 @@ export class BrowserService {
         status = Number(response?.status?.() ?? 0)
       } catch (error) {
         check()
-        return finish(navigationFailure(error))
+        const failure = navigationFailure(error)
+        session.claim.answer?.add(answerOfSearch(failure.state))
+        return finish(failure)
       }
       check()
       await applyRuleSteps(page, session.rulePack)
@@ -1461,6 +1507,10 @@ export class BrowserService {
           if (more && more.items.length >= items.length) items = more.items
         } catch { /* keep what was read before the scroll */ }
       }
+      check()
+      // The state shows results first; what is saved also goes by the HTTP status and the page, whichever is stricter.
+      session.claim.answer?.add(answerOfSearch(verdict.state))
+      await this.finishAnswer(session.context, page, signal)
       check()
       return finish(verdict, verdict.state === 'ok' ? items.slice(0, want) : [], status)
     } catch (error) {
@@ -1789,7 +1839,7 @@ export class BrowserService {
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       page.setDefaultTimeout(30_000)
-      const response = await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: 30_000 }, session.claim, signal)
+      await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: 30_000 }, session.claim, signal)
       await page.waitForLoadState('networkidle', { timeout: 8_000 }).catch(() => {})
       await applyRuleSteps(page, session.rulePack)
       const finalValidation = validateUserscript(source, page.url())
@@ -1802,7 +1852,7 @@ export class BrowserService {
         }, timeoutMs)
       })
       const executed = await Promise.race([executeUserscript(page, source, 100_000, opts.inputs), timeout])
-      await this.noteAnswer(session.context, page, Number(response?.status?.() ?? 0))
+      await this.finishAnswer(session.context, page, signal)
       return {
         url: page.url(),
         name: validation.metadata.name,
@@ -1896,9 +1946,10 @@ export class BrowserService {
     return this.inSession(opts, (state, call) => this.ensurePageIn(state, call, targetUrl, opts))
   }
 
-  /** Navigate a session's page and let it settle, rule steps included; the main document's status. `landed` runs before any rule does. */
-  private async load(page: any, url: string, state: SessionState, lease: Lease, opts: { waitMs?: number; signal?: AbortSignal; landed?: () => void } = {}): Promise<number> {
-    const response = await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: 30_000 }, lease, opts.signal)
+  /** Navigate a session's page and let it settle, rule steps included. `landed` runs before any rule does. */
+  private async load(page: any, url: string, state: SessionState, lease: Lease, opts: { waitMs?: number; signal?: AbortSignal; landed?: () => void } = {}): Promise<void> {
+    const { answer } = this.held.get(state.context) ?? {}
+    await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: 30_000 }, { check: () => lease.check(), signal: lease.signal, ...answer ? { answer } : {} }, opts.signal)
     lease.check()
     opts.landed?.()
     await page.waitForLoadState('networkidle', { timeout: 8_000 }).catch(() => {})
@@ -1906,7 +1957,6 @@ export class BrowserService {
     await applyRuleSteps(page, state.rulePack)
     if (opts.waitMs) await page.waitForTimeout(opts.waitMs)
     lease.check()
-    return Number(response?.status?.() ?? 0)
   }
 
   /**
@@ -2771,9 +2821,10 @@ export class BrowserService {
       state.page = await state.context.newPage()
       this.trackPage(state, state.page)
       const { context, page } = state
-      const status = await this.startRecipe(page, state, lease, opts)
+      await this.startRecipe(page, state, lease, opts)
       const result = await this.runRecipeOn(page, state, lease, steps, opts)
-      await this.noteAnswer(context, page, status)
+      // A recipe that failed or was cancelled comes back as a value too.
+      if (result.executionStatus === 'completed') await this.finishAnswer(context, page, opts.signal)
       return result
     } finally {
       await this.releasePage(state).catch(() => {})
@@ -2788,10 +2839,10 @@ export class BrowserService {
     if (state.rulePack && !rulePackMatches(this.config.rulePacks, state.rulePack.id, hostname)) throw new Error(`rule pack ${state.rulePack.id} is not allowed for ${hostname}`)
   }
 
-  private async startRecipe(page: any, state: SessionState, lease: Lease, opts: { url?: string; waitMs?: number; signal?: AbortSignal }): Promise<number> {
-    if (!opts.url) return 0
+  private async startRecipe(page: any, state: SessionState, lease: Lease, opts: { url?: string; waitMs?: number; signal?: AbortSignal }): Promise<void> {
+    if (!opts.url) return
     page.setDefaultTimeout(30_000)
-    return this.load(page, opts.url, state, lease, opts)
+    await this.load(page, opts.url, state, lease, opts)
   }
 
   private async runRecipeOn(page: any, state: SessionState, lease: Lease, steps: readonly AnyRecipeStep[], opts: Parameters<BrowserService['recipe']>[1] & object): Promise<RecipeServiceResult> {

@@ -11,7 +11,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { BrowserService } from '../src/browser-service.ts'
 import { resolveConfig } from '../src/config.ts'
-import { StateQueue, stateFileKey, withoutLosses } from '../src/state-use.ts'
+import { AnswerRecord, StateQueue, answerOfSearch, sentToLogin, stateFileKey, withoutLosses } from '../src/state-use.ts'
 import { Lease } from '../src/lease.ts'
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-persist-svc-'))
@@ -283,6 +283,29 @@ test('a navigation that breaks off, and an operation cancelled half way, save th
   await run
   assert.deepEqual(await writeBackOf(cancelled.svc), ['written', 'only new values are saved: the operation did not finish'])
   assert.deepEqual(read(cancelled.fileA).cookies.map((c: any) => c.name + '=' + c.value), ['sid=one', 'rt=rotated'])
+})
+
+test('the answer record keeps the strictest finding, whatever comes after it', () => {
+  const record = (...steps: ((r: AnswerRecord) => void)[]) => { const r = new AnswerRecord(); for (const step of steps) step(r); return r.note }
+  const doc = (status: number) => (r: AnswerRecord) => r.document(status)
+  const done = (r: AnswerRecord) => r.finish()
+  const ok = (r: AnswerRecord) => r.add(answerOfSearch('ok'))
+  assert.deepEqual(record(doc(200), done), { kind: 'normal' })
+  assert.deepEqual(record(doc(200)), { kind: 'failed', reason: 'the operation did not finish' })
+  assert.deepEqual(record(doc(403), ok, done), { kind: 'refused', reason: 'main document status 403' }, 'results on a 403 page')
+  assert.deepEqual(record(doc(503), ok, done), { kind: 'failed', reason: 'main document status 503' })
+  assert.deepEqual(record(doc(503), doc(401), doc(200), done), { kind: 'refused', reason: 'main document status 401' })
+  assert.deepEqual(record(doc(403)), { kind: 'refused', reason: 'main document status 403' }, 'broken off after a 403')
+  assert.deepEqual(record(doc(200), r => r.add(answerOfSearch('captcha')), done), { kind: 'refused', reason: 'search page state captcha' })
+  assert.deepEqual(record(doc(200), r => r.add({ kind: 'normal', wall: true }), done), { kind: 'normal', wall: true })
+  const moved = (asked: string, ...to: string[]) => record(r => r.opening(asked), doc(200), ...to.map(url => (r: AnswerRecord) => r.movedTo(url)), done).kind
+  assert.equal(moved('https://a.test/inbox', 'https://a.test/login?next=/inbox'), 'refused')
+  assert.equal(moved('https://a.test/inbox', 'https://a.test/login', 'https://a.test/inbox'), 'normal', 'it came back logged in')
+  assert.equal(moved('https://a.test/login', 'https://a.test/login'), 'normal', 'asked for')
+  assert.equal(sentToLogin('https://a.test/inbox', 'https://passport.b.test/x'), true)
+  assert.equal(sentToLogin('https://accounts.a.test/me', 'https://accounts.a.test/me/photos'), false)
+  assert.equal(sentToLogin('https://accounts.a.test/me', 'https://accounts.a.test/signin'), true)
+  assert.equal(sentToLogin('https://a.test/x', 'about:blank'), false)
 })
 
 test('an interactive session saves what happened, whatever the page said', async () => {

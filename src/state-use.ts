@@ -4,7 +4,7 @@
  * Two things the merge in auth-state.ts cannot do on its own. A site that hands out one-time tokens revokes the login
  * when two operations start from the same one, so these operations take turns per file ({@link StateQueue}). And what a
  * site answers when it refuses a request is not what the login looks like, so the answer decides how much of the
- * context's state may reach the file ({@link AnswerNote}). Interactive sessions do neither: they are long-lived, and a
+ * context's state may reach the file ({@link AnswerRecord}). Interactive sessions do neither: they are long-lived, and a
  * person may log out on purpose.
  * @module dsh-browser/state-use
  */
@@ -13,7 +13,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { cookieKey, type StorageOrigin, type StorageState } from './auth-state.ts'
 import { Lease } from './lease.ts'
-import type { SearchPageState } from './search-signals.ts'
+import { LOGIN_HOST, LOGIN_PATH, type SearchPageState } from './search-signals.ts'
 
 /**
  * One key per state file, however its path is spelled: the real path, or the directory's when the file does not exist
@@ -62,19 +62,66 @@ export class StateQueue {
 /**
  * What the site's answer means for the login state.
  * - `normal`: save what changed. With `wall` the page asked for a login or a captcha: if the context also lost cookies, it is `refused`.
- * - `refused`: the site did not accept the login. Nothing is saved.
+ * - `refused`: the site did not accept the login (401, 403, a jump to a login address, a login or captcha verdict of a search). Nothing is saved.
  * - `failed`: a temporary failure, or the operation did not finish. The site may have handed out a new token before that,
  *   and then the old one is void, so new values are saved; what disappeared is not deleted from the file.
  */
 export type AnswerNote = { kind: 'normal'; wall?: boolean } | { kind: 'refused' | 'failed'; reason: string }
 
-export const UNFINISHED: AnswerNote = { kind: 'failed', reason: 'the operation did not finish' }
+/**
+ * What the site answered during one one-off operation, collected while it runs. Everything that can tell something about
+ * the login reports here at the moment it is known: every main document the page receives, where the page ended up, the
+ * verdict of a search. Nothing takes a stricter finding back, so neither a later page, nor results on an error page, nor
+ * an error in our own code afterwards makes a refused answer look normal. Until {@link finish} the operation counts as broken off.
+ */
+export class AnswerRecord {
+  private refused?: string
+  private failed?: string
+  private wall = false
+  private finished = false
+  private asked?: string
+  private at?: string
 
-/** For operations that only know the main document's status and whether the page is a login or captcha wall. */
-export function answerOfPage(status: number, wall: boolean): AnswerNote {
+  /** The operation is about to open `url` itself. */
+  opening(url: string): void { this.asked = url }
+
+  /** A main document arrived. */
+  document(status: number): void { this.add(answerOfStatus(status)) }
+
+  /** The page is at `url` now, by whatever way. Only where it is last counts: a login form that led back to the site is a login that worked. */
+  movedTo(url: string): void { this.at = url }
+
+  add(note: AnswerNote): void {
+    if (note.kind === 'refused') this.refused ??= note.reason
+    else if (note.kind === 'failed') this.failed ??= note.reason
+    else if (note.kind === 'normal' && note.wall) this.wall = true
+  }
+
+  /** The operation ran to its end. */
+  finish(): void { this.finished = true }
+
+  get note(): AnswerNote {
+    if (this.refused) return { kind: 'refused', reason: this.refused }
+    if (this.asked && this.at && sentToLogin(this.asked, this.at)) return { kind: 'refused', reason: 'the page was sent to a login address' }
+    if (this.failed) return { kind: 'failed', reason: this.failed }
+    if (!this.finished) return { kind: 'failed', reason: 'the operation did not finish' }
+    return { kind: 'normal', ...this.wall ? { wall: true } : {} }
+  }
+}
+
+/** Whether a page that was opened at `asked` is at a login address now. One that was opened at a login address was not sent there. */
+export function sentToLogin(asked: string, at: string): boolean {
+  try {
+    const from = new URL(asked), to = new URL(at)
+    return LOGIN_PATH.test(to.pathname) && !LOGIN_PATH.test(from.pathname) || LOGIN_HOST.test(to.hostname) && !LOGIN_HOST.test(from.hostname)
+  } catch { return false }
+}
+
+/** What the HTTP status of a main document says about the login. */
+export function answerOfStatus(status: number): AnswerNote {
   if (status === 401 || status === 403) return { kind: 'refused', reason: 'main document status ' + status }
   if (status === 429 || status >= 500) return { kind: 'failed', reason: 'main document status ' + status }
-  return { kind: 'normal', ...wall ? { wall } : {} }
+  return { kind: 'normal' }
 }
 
 const REFUSED_STATES: ReadonlySet<SearchPageState> = new Set(['needs_login', 'captcha', 'blocked'])
