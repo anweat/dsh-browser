@@ -225,10 +225,12 @@ export class LoginService {
    */
   async plan(input: { platform: string; scope?: string[] }): Promise<LoginPlan> {
     const platform = typeof input?.platform === 'string' ? input.platform : ''
+    const asks = () => this.opencliOn() && Object.keys(this.config.login.current().profiles).length > 0
+    if (asks()) await this.freshDaemon()
+    // Read only now: the settings may have changed during the wait.
     const resolved = this.config.login.current()
     const routing = this.config.routing.current()
-    const on = this.opencliOn() && Object.keys(resolved.profiles).length > 0
-    if (on) await this.freshDaemon()
+    const on = asks()
     const daemon = on ? this.recentDaemon() : undefined
     const aliases = daemon ? this.aliasFile() : { aliases: {} }
     const plan = buildLoginPlan({

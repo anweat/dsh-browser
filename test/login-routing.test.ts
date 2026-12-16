@@ -771,6 +771,23 @@ test('loginPlan: a scope in which no profile exists any more stops the search: o
   assert.deepEqual(ids2(await warmPlan(rig({ settings: { loginScope: ['ghost', 'lab'] } }), { platform: 'zhihu' })), ['lab'])
 })
 
+test('loginPlan: settings that change while the daemon is asked apply to the plan that comes out', { timeout: 20_000 }, async () => {
+  const t = rig({ settings: { loginStrategies: { zhihu: { mode: 'failover', profiles: ['work', 'home'] } } } })
+  const { config, daemon } = (t.svc as any).login
+  let answer!: () => void
+  const read = daemon.read.bind(daemon)
+  daemon.read = async () => { await new Promise<void>(resolve => { answer = resolve }); return read() }
+  const during = async (change: () => void) => { const plan = warmPlan(t, { platform: 'zhihu' }); await settle(); change(); answer(); return plan }
+  const routing = config.routing.current()
+  const scoped = await during(() => { config.routing = { current: () => ({ ...routing, scope: ['home'] }) } })
+  assert.deepEqual([ids2(scoped), scoped.scope.source], [['home'], 'user'])
+  const login = config.login.current()
+  const removed = await during(() => { config.routing = { current: () => routing }; config.login = { current: () => ({ ...login, profiles: { work: login.profiles.work, home: { ...login.profiles.home, label: 'New name' } } }) } })
+  assert.equal(removed.candidates.find(c => c.id === 'home')!.label, 'New name')
+  const off = await during(() => { config.opencliEnabled = false })
+  assert.deepEqual([off.warm, off.candidates.some(c => c.probe)], [false, false])
+})
+
 test('loginPlan: the implicit candidate is not probed, even when a quick check could be asked for', { timeout: 20_000 }, async () => {
   const t = rig({ profiles: {} })
   assert.deepEqual((await warmPlan(t, { platform: 'zhihu' })).candidates, IMPLICIT)
