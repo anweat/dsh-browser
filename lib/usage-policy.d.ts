@@ -36,7 +36,10 @@ export declare class UsageGovernor {
     private acquireGlobal;
     private releaseGlobal;
     private acquireHost;
-    run<T>(url: string, operation: () => Promise<T>, signal?: AbortSignal): Promise<T>;
+    /** `skipHost`: the caller paces this host itself, so only the global concurrency slot is taken (no per-host delay, burst or cooldown). */
+    run<T>(url: string, operation: () => Promise<T>, signal?: AbortSignal, opts?: {
+        skipHost?: boolean;
+    }): Promise<T>;
     /** How long the next navigation to this host will be held because of an earlier 429 / 502 / 503 / 504 (read-only; 0 when it is not). */
     cooldownRemainingMs(url: string): number;
     /** Record server pressure. Returns the applied host cooldown in milliseconds. */

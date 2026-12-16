@@ -66,6 +66,8 @@ export interface RenderResult {
   text: string
   html: string
   usedRule?: string
+  /** The HTTP status of the page that was loaded (an error page is returned, not thrown). Only present for a call honored as `pacedBy: 'caller'`, so the usual result shape is unchanged. */
+  status?: number
 }
 
 export interface SnapshotResult {
@@ -555,7 +557,7 @@ export class BrowserService {
     const effective = this.policyStore.effective()
     this.authProfiles = new AuthProfileStore(effective.authProfiles)
     this.usageGovernor = new UsageGovernor(effective.usagePolicy)
-    this.login = new LoginService(config, (args, opts) => this.opencli(args, opts), probe.login)
+    this.login = new LoginService(config, (args, opts) => this.opencli(args, opts), probe.login, id => this.authProfiles.get(id))
     this.sessionLimit = Math.max(1, Number.isInteger(config.maxSessions) ? config.maxSessions : DEFAULT_MAX_SESSIONS)
   }
 
@@ -895,12 +897,27 @@ export class BrowserService {
     return runNode(browserRuntimeCliPath(this.config.browserRuntime), ['install', 'chromium'], { timeoutMs: 600_000, signal: undefined, maxOutput: 256 * 1024 })
   }
 
-  private async navigate(page: any, url: string, options: Record<string, unknown>, signal?: AbortSignal): Promise<any> {
+  /**
+   * `pacedBy: 'caller'` is honored only with an `authProfile` whose `allowedDomains` cover the URL's host (the user's own
+   * login scope); anything else is ignored. A caller-paced call keeps the global concurrency slot and the success
+   * bookkeeping, but skips the per-host delay, burst and cooldown, and never retries 429 / 5xx: the caller backs off itself.
+   */
+  private callerPaced(url: string, opts: { authProfile?: string; pacedBy?: string }): boolean {
+    if (opts.pacedBy !== 'caller' || typeof opts.authProfile !== 'string' || !opts.authProfile) return false
+    try {
+      this.refreshPolicy()
+      const profile = this.authProfiles.get(opts.authProfile)
+      return !!profile && hostAllowed(new URL(url).hostname, profile.allowedDomains ?? [])
+    } catch { return false }
+  }
+
+  private async navigate(page: any, url: string, options: Record<string, unknown>, signal?: AbortSignal, callerPaced = false): Promise<any> {
     let response: any
     for (let attempt = 0; attempt <= this.usageGovernor.policy.retryLimit; attempt++) {
-      response = await this.usageGovernor.run(url, () => page.goto(url, options), signal)
+      response = await this.usageGovernor.run(url, () => page.goto(url, options), signal, { skipHost: callerPaced })
       const status = Number(response?.status?.() ?? 0)
       if (status >= 200 && status < 400) this.usageGovernor.noteResponse(url, status)
+      if (callerPaced) return response
       if (![429, 502, 503, 504].includes(status)) return response
       const rawRetryAfter = String(response?.headers?.()?.['retry-after'] ?? '')
       const retryAfterMs = /^\d+(?:\.\d+)?$/.test(rawRetryAfter)
@@ -1038,8 +1055,9 @@ export class BrowserService {
   async render(
     url: string,
     rules: readonly RenderRule[],
-    opts: { signal?: AbortSignal; maxChars?: number; waitMs?: number; authProfile?: string; rulePack?: string } = {},
+    opts: { signal?: AbortSignal; maxChars?: number; waitMs?: number; authProfile?: string; rulePack?: string; /** `'caller'`: the caller paces this host (see {@link BrowserService.callerPaced}); honored only with an `authProfile` that covers the host. */ pacedBy?: 'caller' } = {},
   ): Promise<RenderResult> {
+    const paced = this.callerPaced(url, opts)
     const session = await this.transientContext(url, opts)
     const page = await this.openPage(session)
     const signal = opts.signal
@@ -1048,7 +1066,7 @@ export class BrowserService {
     else signal?.addEventListener('abort', onAbort)
     try {
       page.setDefaultTimeout(20_000)
-      const response = await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: 25_000 }, signal)
+      const response = await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: 25_000 }, signal, paced)
       session.hint.status = Number(response?.status?.() ?? 0)
       await page.waitForLoadState('networkidle', { timeout: 8_000 }).catch(() => {})
       await applyRuleSteps(page, session.rulePack)
@@ -1060,6 +1078,7 @@ export class BrowserService {
         text: capText(String(data.text ?? '').replace(/\n{3,}/g, '\n\n').trim(), opts.maxChars ?? 200_000),
         html: String(data.html ?? ''),
         ...data.usedRule ? { usedRule: String(data.usedRule) } : {},
+        ...paced && session.hint.status ? { status: session.hint.status } : {},
       }
     } catch (error) {
       throw new Error('browser render failed for ' + url + ': ' + String(error).slice(0, 300))
@@ -1135,12 +1154,13 @@ export class BrowserService {
   async searchPage(
     url: string,
     spec: PlatformSpec,
-    opts: { signal?: AbortSignal; count?: number; waitMs?: number; cookies?: { name: string; value: string; domain: string; path: string }[]; authProfile?: string; rulePack?: string; timeoutMs?: number; /** Navigation limit when it should be longer than `timeoutMs` (searchResults keeps its 30 s). */ navigationTimeoutMs?: number; /** Answer `rate_limited` at once, instead of waiting, when the usage governor holds this host longer than `timeoutMs` because of an earlier error. searchResults turns this off. */ failFastOnCooldown?: boolean } = {},
+    opts: { signal?: AbortSignal; count?: number; waitMs?: number; cookies?: { name: string; value: string; domain: string; path: string }[]; authProfile?: string; rulePack?: string; timeoutMs?: number; /** Navigation limit when it should be longer than `timeoutMs` (searchResults keeps its 30 s). */ navigationTimeoutMs?: number; /** Answer `rate_limited` at once, instead of waiting, when the usage governor holds this host longer than `timeoutMs` because of an earlier error. searchResults turns this off. */ failFastOnCooldown?: boolean; /** `'caller'`: the caller paces this host; honored only with an `authProfile` that covers the host. */ pacedBy?: 'caller' } = {},
   ): Promise<SearchPageResult> {
     const started = Date.now()
+    const paced = this.callerPaced(url, opts)
     const timeoutMs = Math.min(Math.max(opts.timeoutMs ?? DEFAULT_SEARCH_TIMEOUT_MS, 1_000), 120_000)
     const want = Math.min(Math.max(opts.count ?? 8, 1), MAX_RESULTS)
-    if (opts.failFastOnCooldown !== false) {
+    if (opts.failFastOnCooldown !== false && !paced) {
       const held = this.usageGovernor.cooldownRemainingMs(url)
       if (held > timeoutMs) {
         return { state: 'rate_limited', items: [], tookMs: Date.now() - started, detail: `the usage governor holds this host for another ${Math.ceil(held / 1000)} s after an earlier error (cooldown), longer than the ${Math.round(timeoutMs / 1000)} s limit`, ...opts.authProfile ? { authProfile: opts.authProfile } : {} }
@@ -1165,7 +1185,7 @@ export class BrowserService {
       page.setDefaultTimeout(25_000)
       let status = 0
       try {
-        const response = await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: Math.max(opts.navigationTimeoutMs ?? timeoutMs, timeoutMs) }, signal)
+        const response = await this.navigate(page, url, { waitUntil: 'domcontentloaded', timeout: Math.max(opts.navigationTimeoutMs ?? timeoutMs, timeoutMs) }, signal, paced)
         status = Number(response?.status?.() ?? 0)
       } catch (error) {
         if (signal?.aborted) throw error
@@ -1214,7 +1234,7 @@ export class BrowserService {
   async searchResults(
     url: string,
     spec: PlatformSpec,
-    opts: { signal?: AbortSignal; count?: number; waitMs?: number; cookies?: { name: string; value: string; domain: string; path: string }[]; authProfile?: string; rulePack?: string } = {},
+    opts: { signal?: AbortSignal; count?: number; waitMs?: number; cookies?: { name: string; value: string; domain: string; path: string }[]; authProfile?: string; rulePack?: string; pacedBy?: 'caller' } = {},
   ): Promise<SearchItem[]> {
     // Same public behaviour as before the page states existed: the items (an empty list for any page that has none), and a throw when the page could not be loaded.
     const found = await this.searchPage(url, spec, { ...opts, navigationTimeoutMs: 30_000, failFastOnCooldown: false })
@@ -1278,7 +1298,11 @@ export class BrowserService {
    */
   siteTurn(input: { platform: string; profile: string; signal?: AbortSignal }): Promise<SiteTurn> { return this.login.turn(input) }
 
-  /** Record what a search found for a login profile. Synchronous, never throws, ignores unknown profiles and bad input. */
+  /**
+   * Record what a search found for a login profile. Synchronous, never throws, ignores unknown profiles and bad input.
+   * A platform used with a login file (AuthProfile) reports as `profile: 'auth:<AuthProfile id>'`, `platform: '<platform id>'`
+   * (`[a-z0-9_-]{1,32}`), action `search` or `read`; it is recorded when that AuthProfile exists. OpenCLI profiles only have `search`.
+   */
   reportLoginOutcome(input: { profile: string; platform: string; action: LoginAction; outcome: LoginOutcome; code?: string }): void { this.login.report(input) }
 
   /** The settings card's "check": runs `whoami` for one platform of one login profile, only when the user asks. */
@@ -1299,7 +1323,17 @@ export class BrowserService {
    * use, and whether the user muted suggestions for it. Synchronous. The built-in addresses are common ones, not
    * checked one by one; the `loginPages` setting overrides them.
    */
-  loginHelp(input: { profile?: string; platform: string }): LoginHelp { return this.login.help(input) }
+  loginHelp(input: { profile?: string; platform: string; loginUrl?: string; domains?: string[] }): LoginHelp { return this.login.help(input) }
+
+  /**
+   * What a login file (AuthProfile) allows, without secrets: its id, `allowedDomains`, and whether it has a state file path.
+   * Never returns cookies, file contents or the path. Synchronous; undefined for an unknown id.
+   */
+  authProfileView(id: string): { id: string; allowedDomains: string[]; hasStorageState: boolean } | undefined {
+    const profile = typeof id === 'string' ? this.authProfiles.get(id) : undefined
+    if (!profile) return undefined
+    return { id, allowedDomains: [...profile.allowedDomains ?? []], hasStorageState: typeof profile.storageStatePath === 'string' && profile.storageStatePath.trim() !== '' }
+  }
 
   /** The card's "open login page" button, reached only through {@link CARD_OPEN_LOGIN}: not a service method for other plugins and not an agent action. */
   [CARD_OPEN_LOGIN](input: { profile: string; platform: string }): Promise<LoginOpenResult> { return this.login.openLogin(input) }

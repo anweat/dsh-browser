@@ -36,6 +36,7 @@ export declare const zh: {
     readonly defaultLoginProfileMissing: "（不存在）";
     readonly loginStatus: "状态";
     readonly loginStatusHint: "只显示已保存的 profile。状态只记录结果和时间，不含账号名、身份或 cookie；只有你点“检查”才会访问站点。";
+    readonly loginFile: "登录文件";
     readonly loginStatusLoading: "读取中…";
     readonly loginStatusUnavailable: "读不到状态（插件版本较旧或未响应）。";
     readonly loginStatusEmpty: "保存 profile 后在这里显示状态。";

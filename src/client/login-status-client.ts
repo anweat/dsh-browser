@@ -18,7 +18,10 @@ export interface LoginProfileViewRow {
  */
 export interface LoginOpenAnswer { ok: boolean; result?: 'login_complete' | 'opened' | 'timeout' | 'not_connected' | 'unsupported' | 'busy' | 'refused' | 'error' | (string & {}); message: string; loginUrl?: string }
 
-export interface LoginProfilesViewState { defaultProfile?: string; profiles: LoginProfileViewRow[] }
+/** Platforms used with one login file (AuthProfile), with what searches and reads last saw. An older plugin sends none. */
+export interface AuthLoginViewRow { id: string; platforms: string[]; status: LoginStatusRowView[] }
+
+export interface LoginProfilesViewState { defaultProfile?: string; profiles: LoginProfileViewRow[]; authLogins?: AuthLoginViewRow[] }
 
 /** The answer of a check: `ok` and a message are always there; `state` only when the check settled it. */
 export interface LoginCheckAnswer { ok: boolean; state?: 'ready' | 'needs_login'; result?: string; message: string }

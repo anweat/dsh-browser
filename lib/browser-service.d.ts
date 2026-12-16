@@ -48,6 +48,8 @@ export interface RenderResult {
     text: string;
     html: string;
     usedRule?: string;
+    /** The HTTP status of the page that was loaded (an error page is returned, not thrown). Only present for a call honored as `pacedBy: 'caller'`, so the usual result shape is unchanged. */
+    status?: number;
 }
 export interface SnapshotResult {
     title: string;
@@ -463,6 +465,12 @@ export declare class BrowserService {
     private launchFailure;
     /** Run `playwright install chromium` from the bundled playwright CLI. */
     installChromium(): Promise<CliResult>;
+    /**
+     * `pacedBy: 'caller'` is honored only with an `authProfile` whose `allowedDomains` cover the URL's host (the user's own
+     * login scope); anything else is ignored. A caller-paced call keeps the global concurrency slot and the success
+     * bookkeeping, but skips the per-host delay, burst and cooldown, and never retries 429 / 5xx: the caller backs off itself.
+     */
+    private callerPaced;
     private navigate;
     /**
      * `newContext()` arguments that do not depend on the login state: the configured viewport, user agent, locale,
@@ -489,7 +497,8 @@ export declare class BrowserService {
         maxChars?: number;
         waitMs?: number;
         authProfile?: string;
-        rulePack?: string;
+        rulePack?: string; /** `'caller'`: the caller paces this host (see {@link BrowserService.callerPaced}); honored only with an `authProfile` that covers the host. */
+        pacedBy?: 'caller';
     }): Promise<RenderResult>;
     snapshot(url: string, rules: readonly RenderRule[], opts: {
         signal?: AbortSignal;
@@ -522,7 +531,8 @@ export declare class BrowserService {
         rulePack?: string;
         timeoutMs?: number; /** Navigation limit when it should be longer than `timeoutMs` (searchResults keeps its 30 s). */
         navigationTimeoutMs?: number; /** Answer `rate_limited` at once, instead of waiting, when the usage governor holds this host longer than `timeoutMs` because of an earlier error. searchResults turns this off. */
-        failFastOnCooldown?: boolean;
+        failFastOnCooldown?: boolean; /** `'caller'`: the caller paces this host; honored only with an `authProfile` that covers the host. */
+        pacedBy?: 'caller';
     }): Promise<SearchPageResult>;
     searchResults(url: string, spec: PlatformSpec, opts?: {
         signal?: AbortSignal;
@@ -536,6 +546,7 @@ export declare class BrowserService {
         }[];
         authProfile?: string;
         rulePack?: string;
+        pacedBy?: 'caller';
     }): Promise<SearchItem[]>;
     opencliAvailable(): boolean;
     opencli(args: string[], opts?: {
@@ -577,7 +588,11 @@ export declare class BrowserService {
         profile: string;
         signal?: AbortSignal;
     }): Promise<SiteTurn>;
-    /** Record what a search found for a login profile. Synchronous, never throws, ignores unknown profiles and bad input. */
+    /**
+     * Record what a search found for a login profile. Synchronous, never throws, ignores unknown profiles and bad input.
+     * A platform used with a login file (AuthProfile) reports as `profile: 'auth:<AuthProfile id>'`, `platform: '<platform id>'`
+     * (`[a-z0-9_-]{1,32}`), action `search` or `read`; it is recorded when that AuthProfile exists. OpenCLI profiles only have `search`.
+     */
     reportLoginOutcome(input: {
         profile: string;
         platform: string;
@@ -611,7 +626,18 @@ export declare class BrowserService {
     loginHelp(input: {
         profile?: string;
         platform: string;
+        loginUrl?: string;
+        domains?: string[];
     }): LoginHelp;
+    /**
+     * What a login file (AuthProfile) allows, without secrets: its id, `allowedDomains`, and whether it has a state file path.
+     * Never returns cookies, file contents or the path. Synchronous; undefined for an unknown id.
+     */
+    authProfileView(id: string): {
+        id: string;
+        allowedDomains: string[];
+        hasStorageState: boolean;
+    } | undefined;
     /** The card's "open login page" button, reached only through {@link CARD_OPEN_LOGIN}: not a service method for other plugins and not an agent action. */
     [CARD_OPEN_LOGIN](input: {
         profile: string;

@@ -10,6 +10,7 @@ import type { ResolvedConfig } from './config.ts';
 import type { CliResult } from './deps.ts';
 import { type AliasFile, type Connected, type FetchLike } from './login-connectivity.ts';
 import { type LoginHelp } from './login-help.ts';
+import type { AuthProfileConfig } from './auth-profiles.ts';
 import { type LoginPlan } from './login-routing.ts';
 import { type SiteTurn, type TurnClock } from './site-turns.ts';
 import { type LoginAction, type LoginOutcome, type LoginStatusRow } from './login-status.ts';
@@ -44,6 +45,17 @@ export interface LoginProfileView {
 export interface LoginProfilesView {
     defaultProfile?: string;
     profiles: LoginProfileView[];
+    /** Login files (AuthProfiles) that platforms were used with, and what was seen; only the ones that exist now. Added by the service. */
+    authLogins?: AuthLoginView[];
+}
+/** The profile name under which a login file's platforms are recorded: `auth:<AuthProfile id>`. */
+export declare const AUTH_PROFILE_PREFIX = "auth:";
+/** What searches and reads last saw of the platforms used with one login file. */
+export interface AuthLoginView {
+    /** The AuthProfile id. */
+    id: string;
+    platforms: string[];
+    status: LoginStatusRow[];
 }
 /** What the card's "check" button gets back. `state` is set only when the check settled the state. */
 export interface LoginCheckResult {
@@ -87,6 +99,8 @@ export declare class LoginService {
     private readonly config;
     private readonly run;
     private readonly seams;
+    /** The effective login files (AuthProfiles); the service passes its live store. */
+    private readonly authProfile;
     private store?;
     private readonly daemon;
     private turns?;
@@ -103,10 +117,14 @@ export declare class LoginService {
     constructor(config: ResolvedConfig, run: (args: string[], opts: {
         timeoutMs: number;
         signal?: AbortSignal;
-    }) => Promise<CliResult>, seams?: LoginSeams);
+    }) => Promise<CliResult>, seams?: LoginSeams, 
+    /** The effective login files (AuthProfiles); the service passes its live store. */
+    authProfile?: (id: string) => AuthProfileConfig | undefined);
     private statusStore;
     /** The configured profiles with their connection and last-seen states. Always answers, even with the service or OpenCLI off. */
     view(): Promise<LoginProfilesView>;
+    /** The login files with recorded platforms, by id; rows of a login file that no longer exists stay in the file but are not shown. */
+    private authLogins;
     profileFor(input: {
         platform: string;
     }): {
@@ -149,7 +167,11 @@ export declare class LoginService {
     help(input: {
         profile?: string;
         platform: string;
+        loginUrl?: string;
+        domains?: string[];
     }): LoginHelp;
+    /** The help of a platform used with a login file: no button (OpenCLI is not involved), and the command that saves the login file when the caller says where to log in. */
+    private authHelp;
     /**
      * The card's "open login page" button. It asks the OpenCLI daemon to open the login address in a FOREGROUND window of
      * that Chrome profile with the extension's plain `navigate` command, and sends nothing else to that session: no
