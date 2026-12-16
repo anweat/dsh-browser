@@ -3,6 +3,10 @@
  * search on that site starts at once. A tab that nobody uses for a while is closed again: after `idleSeconds` without
  * a turn the daemon is asked to `close-window` for the session `site:<site>` of that Chrome profile.
  *
+ * Which Chrome profile that is gets fixed when the tab is used: a login profile that is pointed at another one, or
+ * removed, meanwhile must neither close a tab there nor leave this one open. So a tab is known by its contextId, and
+ * two login profiles that share a Chrome profile share its tab.
+ *
  * Failures are logged and never thrown. A session with a turn in progress, or one that
  * started while a release was being prepared, is never released by the idle timer.
  * @module dsh-browser/warm-tabs
@@ -58,18 +62,23 @@ export interface WarmTabsOptions {
   /** Whether OpenCLI is on: checked again when the release is about to be sent. */
   opencliOn: () => boolean
   idleSeconds: () => number
-  /** The contextId of a login profile, when it can be told (read when the release is sent). */
-  contextOf: (profile: string) => Promise<string | undefined> | string | undefined
-  /** Whether the login profile is still configured: without it, the release would go to OpenCLI's default profile. */
+  /** The contextId a login profile stands for now, without waiting. Undefined only for OpenCLI's default Chrome profile, when nothing tells which one that is yet. */
+  contextOf: (profile: string) => string | undefined
+  /** The same for the default Chrome profile, asked after a turn (the daemon runs by then). Undefined when it still cannot be told. */
+  defaultContext: () => Promise<string | undefined>
+  /** Whether a login profile is configured when its turn starts: the tab of an unknown one could only be taken for the default's. */
   known: (profile: string) => boolean
   siteName?: (platform: string) => string
   log?: (message: string) => void
 }
 
-interface Entry { profile: string; platform: string; active: boolean; timer?: unknown }
+/** One kept tab. `contextId` is missing while it is the default Chrome profile's and nobody could tell which that is; `asking` is the question. */
+interface Tab { profile: string; platform: string; contextId?: string; asking?: Promise<void>; turns: number; timer?: unknown }
 
 export class WarmTabs {
-  private readonly entries = new Map<string, Entry>()
+  private readonly tabs = new Set<Tab>()
+  /** The tab each running turn uses. */
+  private readonly running = new Map<string, Tab>()
   private readonly clock: TurnClock
   private seq = 0
 
@@ -77,49 +86,70 @@ export class WarmTabs {
 
   private key = (profile: string, platform: string) => `${profile}\u0000${platform}`
 
-  /** A turn began: the session is in use, so its idle timer stops. */
+  private stopTimer(tab: Tab): void {
+    if (tab.timer !== undefined) { this.clock.clearTimeout(tab.timer); tab.timer = undefined }
+  }
+
+  /** A turn began: the tab is in use, so its idle timer stops. */
   started(profile: string, platform: string): void {
-    const key = this.key(profile, platform)
-    // A tab that is already being looked after is in use now, even when warm tabs have been switched off since.
-    if (!this.entries.has(key) && !this.options.enabled()) return
-    const entry = this.entries.get(key) ?? { profile, platform, active: false }
-    if (entry.timer !== undefined) { this.clock.clearTimeout(entry.timer); entry.timer = undefined }
-    entry.active = true
-    this.entries.set(key, entry)
+    if (!this.options.known(profile)) return
+    let contextId: string | undefined
+    try { contextId = this.options.contextOf(profile) || undefined } catch { /* the default, as far as can be told */ }
+    let tab = [...this.tabs].find(entry => entry.platform === platform && entry.contextId === contextId)
+    if (!tab) {
+      // A tab that is already being looked after is in use now, even when warm tabs have been switched off since.
+      if (!this.options.enabled()) return
+      tab = { profile, platform, ...contextId ? { contextId } : {}, turns: 0 }
+      this.tabs.add(tab)
+    }
+    this.stopTimer(tab)
+    tab.turns++
+    this.running.set(this.key(profile, platform), tab)
   }
 
   /** A turn ended: the idle timer starts over. */
   ended(profile: string, platform: string): void {
-    const entry = this.entries.get(this.key(profile, platform))
-    if (!entry) return
-    entry.active = false
-    if (entry.timer !== undefined) this.clock.clearTimeout(entry.timer)
-    entry.timer = this.clock.setTimeout(() => { entry.timer = undefined; void this.idle(entry) }, this.options.idleSeconds() * 1000)
+    const key = this.key(profile, platform)
+    const tab = this.running.get(key)
+    if (!tab) return
+    this.running.delete(key)
+    tab.turns--
+    if (!tab.contextId) tab.asking ??= this.options.defaultContext().then(contextId => { if (contextId) tab.contextId = contextId }, () => {}).finally(() => { tab.asking = undefined })
+    if (tab.turns > 0) return
+    this.stopTimer(tab)
+    tab.timer = this.clock.setTimeout(() => { tab.timer = undefined; void this.idle(tab) }, this.options.idleSeconds() * 1000)
   }
 
-  private async idle(entry: Entry): Promise<void> {
-    if (entry.active) return
-    this.entries.delete(this.key(entry.profile, entry.platform))
-    await this.release(entry, () => this.entries.has(this.key(entry.profile, entry.platform)))
+  private async idle(tab: Tab): Promise<void> {
+    await tab.asking
+    // A turn may have taken the tab up again during the wait.
+    if (tab.turns > 0 || tab.timer !== undefined || !this.tabs.delete(tab)) return
+    // It turned out to be a tab that is looked after under its contextId.
+    if (tab.contextId && [...this.tabs].some(entry => entry.platform === tab.platform && entry.contextId === tab.contextId)) return
+    await this.release(tab)
   }
 
-  /** Release every session that was used (the service is closing). */
+  /** Release every tab that was used (the service is closing). */
   async releaseAll(): Promise<void> {
-    const all = [...this.entries.values()]
-    this.entries.clear()
-    for (const entry of all) if (entry.timer !== undefined) { this.clock.clearTimeout(entry.timer); entry.timer = undefined }
-    await Promise.all(all.map(entry => this.release(entry)))
+    const all = [...this.tabs]
+    this.tabs.clear()
+    this.running.clear()
+    for (const tab of all) this.stopTimer(tab)
+    await Promise.all(all.map(tab => tab.asking))
+    const sent = new Set<string>()
+    await Promise.all(all.map(tab => {
+      const key = this.key(tab.contextId ?? '', tab.platform)
+      if (sent.has(key)) return undefined
+      sent.add(key)
+      return this.release(tab)
+    }))
   }
 
-  /** `taken`: whether a new turn has the session again, asked right before the command is sent. */
-  private async release(entry: Entry, taken: () => boolean = () => false): Promise<void> {
+  private async release({ profile, platform, contextId }: Tab): Promise<void> {
     const log = this.options.log ?? (() => {})
-    if (!this.options.opencliOn() || !this.options.known(entry.profile)) return
-    const site = (this.options.siteName ?? siteOf)(entry.platform)
+    if (!this.options.opencliOn()) return
+    const site = (this.options.siteName ?? siteOf)(platform)
     try {
-      let contextId: string | undefined
-      try { contextId = await this.options.contextOf(entry.profile) } catch { contextId = undefined }
-      if (taken() || !this.options.opencliOn() || !this.options.known(entry.profile)) return
       const body = {
         id: `cmd_dshb_release_${Date.now()}_${++this.seq}`,
         action: 'close-window',
@@ -131,15 +161,16 @@ export class WarmTabs {
         timeout: 10,
       }
       const response = await postDaemonCommand(this.options.fetch, body, POST_TIMEOUT_MS)
-      if (!response.ok) log(`dsh-browser: releasing the warm tab of ${entry.platform} (profile ${entry.profile}) was refused by the OpenCLI daemon`)
+      if (!response.ok) log(`dsh-browser: releasing the warm tab of ${platform} (profile ${profile}) was refused by the OpenCLI daemon`)
     } catch (error) {
-      log(`dsh-browser: releasing the warm tab of ${entry.platform} (profile ${entry.profile}) failed: ${String(error instanceof Error ? error.message : error).slice(0, 120)}`)
+      log(`dsh-browser: releasing the warm tab of ${platform} (profile ${profile}) failed: ${String(error instanceof Error ? error.message : error).slice(0, 120)}`)
     }
   }
 
   /** Stop all idle timers without releasing anything. */
   dispose(): void {
-    for (const entry of this.entries.values()) if (entry.timer !== undefined) this.clock.clearTimeout(entry.timer)
-    this.entries.clear()
+    for (const tab of this.tabs) this.stopTimer(tab)
+    this.tabs.clear()
+    this.running.clear()
   }
 }

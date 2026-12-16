@@ -10,7 +10,7 @@
 import type { ResolvedConfig } from './config.ts'
 import type { CliResult } from './deps.ts'
 import { LOGIN_PLATFORM_ID } from './config-rules.ts'
-import { DaemonReader, connectivityOf, readAliasFile, resolveContextId, type AliasFile, type Connected, type FetchLike } from './login-connectivity.ts'
+import { DaemonReader, connectivityOf, readAliasFile, resolveContextId, type AliasFile, type Connected, type DaemonProfile, type FetchLike } from './login-connectivity.ts'
 import { interpretWhoami } from './login-check.ts'
 import { Lease } from './lease.ts'
 import { buildLoginHelp, saveLoginCommand, type LoginHelp } from './login-help.ts'
@@ -228,10 +228,8 @@ export class LoginService {
     const platform = typeof input?.platform === 'string' ? input.platform : ''
     const on = this.opencliOn() && Object.keys(resolved.profiles).length > 0
     if (on) await this.freshDaemon()
-    const cached = on ? this.daemon.peek() : undefined
-    const daemon = cached && cached.ageMs <= PLAN_CACHE_MAX_AGE_MS ? cached.view.profiles : undefined
-    let aliases: AliasFile = { aliases: {} }
-    if (daemon) { try { aliases = this.seams.aliases?.() ?? readAliasFile() } catch { /* no aliases */ } }
+    const daemon = on ? this.recentDaemon() : undefined
+    const aliases = daemon ? this.aliasFile() : { aliases: {} }
     const plan = buildLoginPlan({
       profiles: resolved, routing, platform, modelScope: input?.scope,
       connected: id => daemon ? connectivityOf(resolved.profiles[id]?.opencliProfile, aliases, daemon).connected : 'unknown',
@@ -409,8 +407,7 @@ export class LoginService {
   /** The contextId to send for a login profile: none without an `opencliProfile` (the daemon's default); else the alias resolved like `connectivityOf` does. */
   private async loginContext(opencliProfile: string | undefined): Promise<{ contextId?: string; refusal?: string }> {
     if (!opencliProfile) return {}
-    let aliases: AliasFile
-    try { aliases = this.seams.aliases?.() ?? readAliasFile() } catch { aliases = { aliases: {} } }
+    const aliases = this.aliasFile()
     const daemon = (await this.daemon.read()).profiles
     const contextId = resolveContextId(opencliProfile, aliases, daemon)!
     // The daemon was read and does not know this context at all: the alias is wrong or the profile never connected.
@@ -485,19 +482,29 @@ export class LoginService {
     try { await Promise.race([this.daemon.read().then(() => {}, () => {}), budget]) } finally { if (timer) clearTimeout(timer) }
   }
 
+  /** The daemon's last answer, unless it is too old to go by. */
+  private recentDaemon(): readonly DaemonProfile[] | undefined {
+    const cached = this.daemon.peek()
+    return cached && cached.ageMs <= PLAN_CACHE_MAX_AGE_MS ? cached.view.profiles : undefined
+  }
+
+  private aliasFile(): AliasFile {
+    try { return this.seams.aliases?.() ?? readAliasFile() } catch { return { aliases: {} } }
+  }
+
   private warm(): WarmTabs {
     return this.warmTabs ??= new WarmTabs({
       clock: this.seams.clock, fetch: this.seams.fetch, log: message => this.log(message), siteName: this.seams.siteName,
       enabled: () => this.opencliOn() && this.config.routing.current().warm.enabled,
       opencliOn: () => this.opencliOn(),
       idleSeconds: () => this.config.routing.current().warm.idleSeconds,
-      known: profile => profile === IMPLICIT_PROFILE_ID || Object.hasOwn(this.config.login.current().profiles, profile),
-      contextOf: async profile => {
+      contextOf: profile => {
         // `@default` (no login profile serves the platform) is OpenCLI's default context, like a profile without `opencliProfile`.
         const opencliProfile = profile === IMPLICIT_PROFILE_ID ? undefined : this.config.login.current().profiles[profile]?.opencliProfile
-        const aliases = this.seams.aliases?.() ?? readAliasFile()
-        return connectivityOf(opencliProfile, aliases, (await this.daemon.read()).profiles).contextId
+        return resolveContextId(opencliProfile, this.aliasFile(), this.recentDaemon())
       },
+      known: profile => profile === IMPLICIT_PROFILE_ID || Object.hasOwn(this.config.login.current().profiles, profile),
+      defaultContext: async () => resolveContextId(undefined, this.aliasFile(), (await this.daemon.read()).profiles),
     })
   }
 

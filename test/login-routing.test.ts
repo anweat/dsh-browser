@@ -551,8 +551,55 @@ test('warm tabs: contextId is left out when it cannot be told; a site-name hook 
   const down = rig({ settings: { warmTabs: { idleSeconds: 30 } }, daemon: 'down' })
   const dt = await down.svc.siteTurn({ platform: 'zhihu', profile: 'work' }); dt.release()
   await down.clock.advance(30_000)
-  assert.equal(down.posts.length, 1, 'the release is still sent')
-  assert.equal('contextId' in down.posts[0]!.body, false)
+  assert.deepEqual(down.posts.map(p => p.body.contextId), ['ctx-1'], 'a named profile needs no daemon to be told')
+})
+
+/** Lets a test change the login profiles (and the aliases) under a running service. */
+function rebind(t: Rig, change: (profiles: Record<string, any>) => Record<string, any>) {
+  const config = (t.svc as any).config
+  const login = config.login.current()
+  config.login = { current: () => ({ ...login, profiles: change(login.profiles) }) }
+}
+
+test('warm tabs: a tab is released in the Chrome profile it was opened in, also when the login profile points elsewhere by then', async () => {
+  const t = rig({ settings: { warmTabs: { idleSeconds: 60 } } })
+  const turn = await t.svc.siteTurn({ platform: 'zhihu', profile: 'work' })
+  rebind(t, profiles => ({ ...profiles, work: { ...profiles.work, opencliProfile: 'lab' } }))
+  turn.release()
+  // A search in the new Chrome profile meanwhile: a tab of its own, with its own idle time.
+  await t.clock.advance(30_000)
+  const next = await t.svc.siteTurn({ platform: 'zhihu', profile: 'work' }); next.release()
+  await t.clock.advance(30_000)
+  assert.deepEqual(t.posts.map(p => p.body.contextId), ['ctx-1'])
+  await t.clock.advance(30_000)
+  assert.deepEqual(t.posts.map(p => p.body.contextId), ['ctx-1', 'ctx-3'])
+  // The same on close, and for the default Chrome profile when the recorded default changes.
+  const aliases: any = { aliases: {}, defaultContextId: 'ctx-2' }
+  const d = rig({ profiles: {}, aliases })
+  const used = await d.svc.siteTurn({ platform: 'zhihu', profile: '@default' }); used.release()
+  aliases.defaultContextId = 'ctx-3'
+  await d.svc.close()
+  assert.deepEqual(d.posts.map(p => p.body.contextId), ['ctx-2'])
+})
+
+test('warm tabs: a turn for a login profile that does not exist holds no tab', async () => {
+  const t = rig()
+  const turn = await t.svc.siteTurn({ platform: 'zhihu', profile: 'ghost' }); turn.release()
+  await t.svc.close()
+  assert.deepEqual(t.posts, [])
+})
+
+test('warm tabs: two names for one Chrome profile hold one tab: it is released when the last of them is idle', async () => {
+  const t = rig({ settings: { warmTabs: { idleSeconds: 60 } } })
+  const first = await t.svc.siteTurn({ platform: 'zhihu', profile: 'work' }); first.release()
+  rebind(t, profiles => ({ ...profiles, work: { ...profiles.work, opencliProfile: 'ctx-1' } }))
+  await t.clock.advance(50_000)
+  const second = await t.svc.siteTurn({ platform: 'zhihu', profile: 'work' })
+  await t.clock.advance(50_000)
+  assert.deepEqual(t.posts, [], 'in use under the other name')
+  second.release()
+  await t.clock.advance(60_000)
+  assert.deepEqual(t.posts.map(p => p.body.contextId), ['ctx-1'])
 })
 
 test('warm tabs: a turn in progress is never released, a new turn restarts the idle time, and each session has its own timer', async () => {
@@ -580,23 +627,23 @@ test('warm tabs: close() releases every session that was used, even before it wa
   const unused = rig(); await unused.svc.close(); assert.deepEqual(unused.posts, [], 'nothing was used: nothing to release')
 })
 
-test('warm tabs: a turn that starts while the idle release is being prepared keeps its tab', async () => {
-  const t = rig({ settings: { warmTabs: { idleSeconds: 30 } } })
-  const turn = await t.svc.siteTurn({ platform: 'zhihu', profile: 'work' }); turn.release()
+test('warm tabs: the default Chrome profile is asked for once the turn is over when nothing told it before; a turn that starts meanwhile keeps its tab', async () => {
+  const t = rig({ profiles: {}, aliases: { aliases: {} }, settings: { warmTabs: { idleSeconds: 30 } } })
   let answer!: () => void
-  const asked = new Promise<void>(resolve => {
-    const daemon = (t.svc as any).login.daemon
-    daemon.read = () => { resolve(); return new Promise(done => { answer = () => done({ profiles: [] }) }) }
-  })
+  const daemon = (t.svc as any).login.daemon
+  daemon.read = () => new Promise(done => { answer = () => done({ profiles: [{ contextId: 'only', extensionConnected: true }] }) })
+  const turn = await t.svc.siteTurn({ platform: 'zhihu', profile: '@default' }); turn.release()
   const idle = t.clock.advance(30_000)
-  await asked
-  const next = await t.svc.siteTurn({ platform: 'zhihu', profile: 'work' })
+  await settle()
+  const next = await t.svc.siteTurn({ platform: 'zhihu', profile: '@default' })
   answer(); await idle
   assert.deepEqual(t.posts, [], 'the tab is in use again')
   next.release()
+  await t.clock.advance(30_000)
+  assert.deepEqual(t.posts.map(p => p.body.contextId), ['only'])
 })
 
-test('warm tabs: switching warm tabs off does not close a tab in use; a login profile that was removed sends nothing', async () => {
+test('warm tabs: switching warm tabs off does not close a tab in use; the tab of a login profile that was removed is released where it was opened', async () => {
   const settings: Record<string, unknown> = { warmTabs: { enabled: true, idleSeconds: 30 } }
   const t = rig({ settings })
   const config = (t.svc as any).config
@@ -609,9 +656,8 @@ test('warm tabs: switching warm tabs off does not close a tab in use; a login pr
   const next = await t.svc.siteTurn({ platform: 'zhihu', profile: 'work' })
   await t.clock.advance(60_000); assert.deepEqual(t.posts, [], 'in use')
   next.release()
-  const login = config.login.current()
-  config.login = { current: () => ({ ...login, profiles: { home: login.profiles.home } }) }
-  await t.clock.advance(60_000); assert.deepEqual(t.posts, [], 'it would have gone to the default Chrome profile')
+  rebind(t, profiles => ({ home: profiles.home }))
+  await t.clock.advance(60_000); assert.deepEqual(t.posts.map(p => p.body.contextId), ['ctx-1'])
 })
 
 test('warm tabs: a failing release (refused, rejected) is logged and never thrown', async () => {
@@ -748,8 +794,7 @@ test('warm tabs: "@default" is released with the default contextId, or without o
   const down = rig({ profiles: {}, settings: { warmTabs: { idleSeconds: 30 } }, daemon: 'down' })
   const d = await down.svc.siteTurn({ platform: 'zhihu', profile: '@default' }); d.release()
   await down.clock.advance(30_000)
-  assert.equal(down.posts.length, 1)
-  assert.equal('contextId' in down.posts[0]!.body, false)
+  assert.deepEqual(down.posts.map(p => p.body.contextId), ['ctx-2'], 'the recorded default, also when the daemon does not answer')
   // close() releases a kept "@default" session as well.
   const closing = rig({ profiles: {} })
   const c = await closing.svc.siteTurn({ platform: 'weibo', profile: '@default' }); c.release()
