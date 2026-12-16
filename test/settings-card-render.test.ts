@@ -317,10 +317,10 @@ test('the OpenCLI login-profile group: chips, connection, check buttons that loc
   }
   const check = (html: string, platform: string) => html.match(new RegExp(`data-dsb-login-platform="work\\.${platform}"[\\s\\S]*?<button[^>]*data-dsb-action="login-check"[^>]*>`))?.[0] ?? ''
   const disabled = (html: string, platform: string) => /\sdisabled(=|\s|>)/.test(check(html, platform).match(/<button[^>]*>$/)?.[0] ?? '')
-  const words = { en: { ready: 'ready', needs: 'needs login', none: 'not checked', yes: 'connected', no: 'unknown', check: 'Check', checking: 'Checking…' }, zh: { ready: '可用', needs: '需要登录', none: '未检查', yes: '已连接', no: '不知道', check: '检查', checking: '检查中…' } }
+  const words = { en: { ready: 'ready', needs: 'needs login', none: 'not checked', yes: 'connected', no: 'connection unknown', off: 'OpenCLI off', check: 'Check', checking: 'Checking…' }, zh: { ready: '可用', needs: '需要登录', none: '未检查', yes: '已连接', no: '连接未知', off: 'OpenCLI 已关', check: '检查', checking: '检查中…' } }
   for (const locale of ['en', 'zh'] as const) {
     const w = words[locale]
-    const { html, missingKeys } = renderCard!({ locale, loginView, loginChecking: { 'work|weibo': true }, loginAnswers: { 'work|zhihu': { ok: true, state: 'ready', message: 'Logged in on zhihu in "Work".' } } })
+    const { html, missingKeys } = renderCard!({ locale, loginView, values: { opencliEnabled: true }, loginChecking: { 'work|weibo': true }, loginAnswers: { 'work|zhihu': { ok: true, state: 'ready', message: 'Logged in on zhihu in "Work".' } } })
     assert.deepEqual(missingKeys, [])
     const zhihu = html.match(/data-dsb-login-platform="work\.zhihu"[\s\S]*?<\/button>/)![0]
     assert.ok(zhihu.includes(w.ready) && zhihu.includes('Logged in on zhihu') && zhihu.includes(w.check), 'a ready chip, its answer and a check button')
@@ -330,7 +330,10 @@ test('the OpenCLI login-profile group: chips, connection, check buttons that loc
     assert.equal(disabled(html, 'weibo'), true, 'the running check is locked')
     assert.equal(disabled(html, 'zhihu'), false)
     assert.ok(html.includes('data-dsb-login-status-profile="work"') && html.includes('data-dsb-login-status-profile="home"'))
-    assert.ok(html.includes(w.yes), 'the connection is shown')
+    assert.ok(html.includes(w.yes) && html.includes(w.no), 'the connection is shown')
+    const off = renderCard!({ locale, loginView, values: { opencliEnabled: false } })
+    const head = off.html.match(/data-dsb-login-status-profile="work"><div class="dsb-sub-head"[^]*?<\/div>/)?.[0] ?? ''
+    assert.ok(head.includes(w.off) && !head.includes(w.yes), 'with OpenCLI off the connection reads as off')
     assert.equal((html.match(/data-dsb-action="login-check"/g) ?? []).length, 3, 'one check button per listed platform')
     // Without an answer from the plugin there is no status and no check button.
     const none = renderCard!({ locale })

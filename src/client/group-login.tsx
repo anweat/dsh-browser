@@ -398,7 +398,8 @@ function StatusRows({ card }: { card: Card }) {
   const state = card.useLoginStatus(snapshot => snapshot)
   const changes = card.useBrowserSettings(snapshot => snapshot.changes)
   const view = state.view
-  const connected = (value: 'yes' | 'no' | 'unknown') => value === 'yes' ? { tone: 'success' as Tone, text: t('loginConnectedYes') } : value === 'no' ? { tone: 'warning' as Tone, text: t('loginConnectedNo') } : { tone: 'outline' as Tone, text: t('loginConnectedUnknown') }
+  const opencliOn = card.useBrowserSettings(snapshot => snapshot.fields.opencliEnabled.text !== 'false')
+  const connected = (value: 'yes' | 'no' | 'unknown') => !opencliOn ? { tone: 'outline' as Tone, text: t('loginConnectedOff') } : value === 'yes' ? { tone: 'success' as Tone, text: t('loginConnectedYes') } : value === 'no' ? { tone: 'warning' as Tone, text: t('loginConnectedNo') } : { tone: 'outline' as Tone, text: t('loginConnectedUnknown') }
   return <Row label={t('loginStatus')} hint={t('loginStatusHint')} labels={rowLabels(t)} wide>
     <div className={css.list} data-dsb-login-status>
       {state.loading && !view ? <p className={css.empty}>{t('loginStatusLoading')}</p> : null}
