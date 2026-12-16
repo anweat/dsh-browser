@@ -164,5 +164,20 @@ export function checkIdleSeconds(value: unknown, label: string, fail: Fail): num
   return checkInteger(value, label, WARM_IDLE_MIN_SECONDS, WARM_IDLE_MAX_SECONDS, fail)
 }
 
+// -- OpenCLI login help: the pages a user is sent to (`loginPages`) and the platforms muted from suggestions ----------
+
+export const LOGIN_URL_MAX = 300
+
+/** One login or register address: `https` only, at most 300 characters, no whitespace or control characters, no user:password. */
+export function checkHttpsUrl(value: unknown, label: string, fail: Fail): string {
+  const text = typeof value === 'string' ? value.trim() : ''
+  if (!text || text.length > LOGIN_URL_MAX || CONTROL.test(text) || /\s/.test(text)) return fail(`${label} must be an https address of up to ${LOGIN_URL_MAX} characters`)
+  let url: URL
+  try { url = new URL(text) } catch { return fail(`${label} is not a web address`) }
+  if (url.protocol !== 'https:' || !url.hostname) return fail(`${label} must start with https://`)
+  if (url.username || url.password) return fail(`${label} must not carry a user name or password`)
+  return text
+}
+
 /** The Fail type for callers that do not import it separately. */
 export type RuleFail = Fail

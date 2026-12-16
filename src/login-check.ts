@@ -36,13 +36,13 @@ export function loggedInOf(stdout: string): boolean | undefined {
 }
 
 /** 1.8 prints a failure as YAML on stderr (`error:\n  code: X\n  message: Y`); this reads those two fields, tolerantly. */
-function yamlFailure(text: string): { code?: string; message?: string } {
+export function yamlFailure(text: string): { code?: string; message?: string } {
   const code = /^\s*code:\s*['"]?([A-Za-z0-9_.:-]{1,64})['"]?\s*$/m.exec(text)?.[1]
   const message = /^\s*message:\s*(.+?)\s*$/m.exec(text)?.[1]?.replace(/^['"]|['"]$/g, '')
   return { ...code ? { code } : {}, ...message ? { message } : {} }
 }
 
-const SAFE_CODE = /^[A-Za-z0-9_.:-]{1,64}$/
+export const SAFE_CODE = /^[A-Za-z0-9_.:-]{1,64}$/
 
 /** Classify one finished `whoami` run. */
 export function interpretWhoami(run: Run): WhoamiVerdict {

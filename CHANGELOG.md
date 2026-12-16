@@ -34,7 +34,8 @@ DSH Desktop 上的升级方式见 [README 的 Desktop 安装](README.md#安装)�
 - **`searchPage`**：和 `searchResults` 用同一套抓取，另外返回 `state`（`ok` / `empty` / `needs_login` / `captcha` / `blocked` / `rate_limited` / `layout_changed` / `site_error` / `network` / `timeout` 等）、状态码和原因，不再把登录页当成“没有结果”。
 - **OpenCLI 1.8 和 2.x 都支持**；`runtime.status` 和 standalone 的 `browser.index` 显示 `opencliVersion`，装了不支持的版本时给出 `opencliUnsupported`。
 - **OpenCLI 登录 profile**（`loginProfiles` / `defaultLoginProfile`，默认空，即关闭）：声明哪个 Chrome profile 登录了哪些平台，Web Search Pro 的平台搜索按平台选用。设置卡片显示连接状态和每个平台上次的结果，可手动检查一个平台。只存状态和时间，不存账号信息。
-- **登录策略**（`loginStrategies` / `loginScope` / `siteRates` / `warmTabs`）：平台可固定用一个登录 profile，或按顺序换下一个（只在未连接、未登录时换，遇到验证码、风控、限流不换）；同一 profile 在同一站点的搜索逐个执行，两次开始至少间隔 2–4 秒；搜索保留的标签页空闲 300 秒后关闭。没有配置 `loginProfiles` 时不起作用。
+- **登录策略**（`loginStrategies` / `loginScope` / `siteRates` / `warmTabs`）：平台可固定用一个登录 profile，或按顺序换下一个（只在未连接、未登录时换，遇到验证码、风控、限流不换）；同一 profile 在同一站点的搜索逐个执行，两次开始至少间隔 2–4 秒；搜索保留的标签页空闲 300 秒后关闭。没有配置 `loginProfiles` 时，只有保留标签页和搜索间隔对 OpenCLI 的默认 profile 起作用。
+- **搜前快速检查和登录帮助**：`loginProbe` 用 `opencli auth status` 看关键 cookie，不打开站点；`loginHelp` 给出登录页和注册页地址（内置表没有逐个核对，可用 `loginPages` 覆盖）。设置卡片上可以打开登录页、对某个平台设“不再提示”（`loginSuggestions.muted`）。打开登录页只是在对应的 Chrome profile 里打开网址，账号密码由你自己填；模型调不到这个按钮。
 
 **已知限制**：交互会话不参加上面的排队，和一次性操作同时用一个档案时，仍可能用到同一个一次性 token。见[登录态复用](docs/guide/login-and-opencli.md#persiststate-怎么回写)。
 
