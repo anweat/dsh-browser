@@ -66,6 +66,9 @@ async function startSite() {
         document.getElementById('out').textContent=JSON.stringify({sessionCookie:${JSON.stringify(site.sids.has(cookies.sid ?? ''))},localStorage:localStorage.getItem('ls')==='1',indexedDB:idb})
       })()</script>`)
     }
+    if (url.pathname === '/swap') { // a failing page that replaces the login's record by a visitor's: the count stays the same
+      return html(`<script>const o=indexedDB.open('auth',1);o.onsuccess=()=>{const s=o.result.transaction('t','readwrite').objectStore('t');s.delete('tok');s.put('1','visitor')}</script>`, { status: Number(url.searchParams.get('status')) })
+    }
     if (url.pathname === '/search') { // a one-time rotating token: reusing an old one revokes the whole login
       await new Promise(resolve => setTimeout(resolve, 120))
       const family = site.family
@@ -156,7 +159,7 @@ describe('login state and searchPage in a real browser', { skip: detection.ok ? 
       usagePolicy: { minDelayMs: 0, burst: 20, maxConcurrency: 2, retryLimit: 0 },
       authProfiles: {
         shareda: profile('shared', 'sa'), sharedb: profile('shared', 'sb'),
-        kick: profile('kick', 'kick'), rot: profile('rot', 'rot'), idb: profile('idb', 'idb'), fail: profile('fail', 'fail'), live: profile('live', 'live'), busy: profile('busy', 'busy'),
+        kick: profile('kick', 'kick'), rot: profile('rot', 'rot'), idb: profile('idb', 'idb'), fail: profile('fail', 'fail'), live: profile('live', 'live'), busy: profile('busy', 'busy'), swap: profile('swap', 'swap'),
       },
     })
   })
@@ -245,6 +248,16 @@ describe('login state and searchPage in a real browser', { skip: detection.ok ? 
       assert.equal(site.site('fail').revoked, 0)
     })
   }
+
+  it('a failing page that swaps a record of IndexedDB for another does not cost the login; an ordinary page may', async () => {
+    await login('swap', 'swap')
+    const keys = () => read('swap').origins.flatMap(origin => (origin.indexedDB ?? []) as { stores: { records: { key: string }[] }[] }[]).flatMap(db => db.stores.flatMap(store => store.records.map(record => record.key)))
+    assert.deepEqual(keys(), ['tok'])
+    await harness.service.render(site.at('swap', '/swap?status=503'), [], { authProfile: 'swap', waitMs: 300 })
+    assert.deepEqual(keys(), ['tok'])
+    await harness.service.render(site.at('swap', '/swap?status=200'), [], { authProfile: 'swap', waitMs: 300 })
+    assert.deepEqual(keys(), ['visitor'])
+  })
 
   it('a render of an error page does not write the state either', async () => {
     await login('live', 'live')

@@ -11,7 +11,7 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
-import { cookieKey, type StorageOrigin, type StorageState } from './auth-state.ts'
+import { cookieKey, databaseName, lostRecords, type StorageOrigin, type StorageState } from './auth-state.ts'
 import { Lease } from './lease.ts'
 import { LOGIN_HOST, LOGIN_PATH, type SearchPageState } from './search-signals.ts'
 
@@ -147,7 +147,7 @@ export function withoutLosses(baseline: StorageState, current: StorageState): St
   for (const cookie of current.cookies) if (cookie.value !== '') cookies.set(cookieKey(cookie), cookie)
   const origins = new Map(baseline.origins.map(origin => [origin.origin, origin]))
   for (const origin of current.origins) origins.set(origin.origin, keepEntries(origins.get(origin.origin), origin))
-  return { ...current, cookies: [...cookies.values()], origins: [...origins.values()] }
+  return { ...current, cookies: [...cookies.values()], origins: [...origins.values()], keepRecords: true }
 }
 
 function keepEntries(before: StorageOrigin | undefined, after: StorageOrigin): StorageOrigin {
@@ -159,13 +159,4 @@ function keepEntries(before: StorageOrigin | undefined, after: StorageOrigin): S
     if (!old || !lostRecords(old, database)) databases.set(databaseName(database), database)
   }
   return { ...after, localStorage: [...entries].map(([name, value]) => ({ name, value })), ...databases.size ? { indexedDB: [...databases.values()] } : {} }
-}
-
-type Database = { name?: unknown; stores?: { name?: unknown; records?: unknown[] }[] }
-const databaseName = (database: unknown): string => String((database as Database)?.name ?? '')
-
-/** Whether a store of `before` is gone or has fewer records in `after`. */
-function lostRecords(before: unknown, after: unknown): boolean {
-  const sizes = new Map(((after as Database).stores ?? []).map(store => [store.name, store.records?.length ?? 0]))
-  return ((before as Database).stores ?? []).some(store => (sizes.get(store.name) ?? -1) < (store.records?.length ?? 0))
 }

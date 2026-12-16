@@ -22,6 +22,8 @@ export interface StorageState {
   origins: StorageOrigin[]
   /** Set on a context's state that was read with its IndexedDB. Without it, databases that are missing here say nothing about the file's. */
   databasesRead?: boolean
+  /** Set when this state is that of a failed operation: a database only replaces the file's when it still holds every record the file has by then. */
+  keepRecords?: boolean
 }
 
 /** `kept`: the context had no usable cookie left, or the merge would have left none, so the file's cookies were kept. */
@@ -36,7 +38,7 @@ export type SaveLedger = Map<string, { changed: number; renewed: number }>
 export interface SaveTurn { order: number; ledger: SaveLedger }
 
 interface Change<T> { key: string; before?: T; after?: T }
-export interface StateDelta { cookies: Change<StorageCookie>[]; origins: { origin: string; entries: Change<string>[]; databases: Change<unknown>[] }[] }
+export interface StateDelta { cookies: Change<StorageCookie>[]; origins: { origin: string; entries: Change<string>[]; databases: Change<unknown>[] }[]; keepRecords?: boolean }
 
 /** Cookie identity: name, domain, path and partition. The leading dot of a domain matters (host-only vs domain cookie). */
 export function cookieKey(cookie: StorageCookie): string {
@@ -111,7 +113,7 @@ function changes<T>(before: Map<string, T>, after: Map<string, T>): Change<T>[] 
 }
 
 const cookieMap = (cookies: readonly StorageCookie[]) => new Map(cookies.map(cookie => [cookieKey(cookie), cookie]))
-const databaseMap = (origin: StorageOrigin | undefined) => new Map((origin?.indexedDB ?? []).map(database => [String((database as { name?: unknown } | null)?.name ?? ''), database]))
+const databaseMap = (origin: StorageOrigin | undefined) => new Map((origin?.indexedDB ?? []).map(database => [databaseName(database), database]))
 const entryMap = (origin: StorageOrigin | undefined) => new Map((origin?.localStorage ?? []).map(entry => [entry.name, entry.value]))
 
 /**
@@ -131,7 +133,7 @@ export function computeDelta(baseline: StorageState, current: StorageState, now 
       databases: current.databasesRead ? changes(databaseMap(before.get(origin)), databaseMap(after.get(origin))) : [],
     }))
     .filter(change => change.entries.length + change.databases.length > 0)
-  return { cookies, origins }
+  return { cookies, origins, ...current.keepRecords ? { keepRecords: true } : {} }
 }
 
 /**
@@ -174,7 +176,8 @@ export function applyDelta(file: Record<string, unknown> | undefined, delta: Sta
     const entries = entryMap(target)
     merge(entries, change.entries, value => value, turn, change.origin, done)
     const databases = databaseMap(target)
-    merge(databases, change.databases, database => JSON.stringify(database), turn, 'indexedDB ' + change.origin, done)
+    const usable = delta.keepRecords ? change.databases.filter(({ key, after }) => after !== undefined && !(databases.has(key) && lostRecords(databases.get(key), after))) : change.databases
+    merge(databases, usable, database => JSON.stringify(database), turn, 'indexedDB ' + change.origin, done)
     const { indexedDB: _replaced, ...rest } = target ?? { origin: change.origin }
     const next: StorageOrigin = { ...rest, localStorage: [...entries].map(([name, value]) => ({ name, value })), ...databases.size ? { indexedDB: [...databases.values()] } : {} }
     const empty = entries.size === 0 && databases.size === 0
@@ -272,6 +275,67 @@ export function writeBackState(file: string, domains: readonly string[], baselin
   }
   landed()
   return keep ? 'kept' : 'written'
+}
+
+// ── which records a database holds ───────────────────────────────────────────
+
+type Store = { name?: unknown; keyPath?: unknown; keyPathArray?: unknown; records?: unknown }
+type Database = { name?: unknown; stores?: Store[] }
+export const databaseName = (database: unknown): string => String((database as Database)?.name ?? '')
+
+/**
+ * Whether `after` may lack a record that `before` has. Goes by the records' keys: a deleted record and a new one leave
+ * the count as it was. A record whose key cannot be told counts as lost, unless the same record is there unchanged.
+ */
+export function lostRecords(before: unknown, after: unknown): boolean {
+  const stores = new Map(((after as Database).stores ?? []).map(store => [store.name, store]))
+  return ((before as Database).stores ?? []).some(old => {
+    const store = stores.get(old.name)
+    if (!store) return true
+    if (old.records === undefined) return false
+    if (!Array.isArray(old.records)) return true
+    const now = Array.isArray(store.records) ? store.records : []
+    const keys = new Set(now.map(record => recordKey(store, record)))
+    const same = new Set(now.map(record => JSON.stringify(record)))
+    return old.records.some(record => {
+      const key = recordKey(old, record)
+      return (key === undefined || !keys.has(key)) && !same.has(JSON.stringify(record))
+    })
+  })
+}
+
+/**
+ * The key of a record as Playwright's storageState writes it: beside the value (`key`, or `keyEncoded` when it is not
+ * plain JSON), or inside it at the store's key path. Undefined when it cannot be told.
+ */
+function recordKey(store: Store, record: unknown): string | undefined {
+  if (!record || typeof record !== 'object') return undefined
+  const { key, keyEncoded, value, valueEncoded } = record as Record<string, unknown>
+  const inside = (path: unknown): unknown => typeof path !== 'string' ? undefined : path === '' ? value ?? valueEncoded : path.split('.').reduce(field, value ?? valueEncoded)
+  const found = key !== undefined ? key : keyEncoded !== undefined ? keyEncoded : Array.isArray(store.keyPathArray) ? store.keyPathArray.map(inside) : inside(store.keyPath)
+  const plain = plainKey(found)
+  return plain === undefined ? undefined : JSON.stringify(plain)
+}
+
+/** A field of a plain object, or of one in Playwright's encoding: `{ o: [{ k, v }], id }`. */
+function field(value: unknown, name: string): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const { o, id } = value as { o?: unknown; id?: unknown }
+  if (Array.isArray(o) && typeof id === 'number') return (o as { k?: unknown; v?: unknown }[]).find(entry => entry?.k === name)?.v
+  return Object.hasOwn(value, name) ? (value as Record<string, unknown>)[name] : undefined
+}
+
+/** What can be an IndexedDB key: text, a number, a date or bytes (encoded), or a list of those. */
+function plainKey(value: unknown): unknown {
+  if (typeof value === 'string' || typeof value === 'number') return value
+  if (!value || typeof value !== 'object') return undefined
+  const list = Array.isArray(value) ? value : (value as { a?: unknown }).a
+  if (Array.isArray(list)) {
+    const keys = list.map(plainKey)
+    return keys.includes(undefined) ? undefined : keys
+  }
+  const { d, ta, ab } = value as Record<string, unknown>
+  return typeof d === 'string' || ta !== undefined || ab !== undefined ? value : undefined
 }
 
 /** Windows refuses to replace a file another program has open (a virus scanner, a sync tool); that usually passes quickly. */

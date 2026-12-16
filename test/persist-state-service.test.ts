@@ -316,11 +316,54 @@ test('an interactive session saves what happened, whatever the page said', async
   assert.deepEqual(await writeBackOf(svc), ['written', undefined])
 })
 
-test('withoutLosses: a database that lost records keeps the old version, one that gained or changed some is new', () => {
-  const db = (name: string, values: string[]) => ({ name, version: 1, stores: [{ name: 't', records: values.map(value => ({ value })) }] })
-  const origin = (...databases: unknown[]) => ({ cookies: [], origins: [{ origin: 'https://a.example.com', localStorage: [], indexedDB: databases }] })
-  const merged = withoutLosses(origin(db('wiped', ['a']), db('rotated', ['a']), db('gone', ['a'])), origin(db('wiped', []), db('rotated', ['b']), db('new', ['c'])))
-  assert.deepEqual(merged.origins[0]!.indexedDB, [db('wiped', ['a']), db('rotated', ['b']), db('gone', ['a']), db('new', ['c'])])
+test('withoutLosses: a database is only taken over when every record the file has is still there, told by its key', () => {
+  type Store = { keyPath?: string; keyPathArray?: string[]; records: unknown }
+  const db = (...stores: Store[]) => ({ name: 'd', version: 1, stores: stores.map((store, n) => ({ name: 's' + n, ...store })) })
+  const state = (...databases: unknown[]) => ({ cookies: [], origins: [{ origin: 'https://a.example.com', localStorage: [], indexedDB: databases }] })
+  const takenOver = (before: unknown, after: unknown) => JSON.stringify(withoutLosses(state(before), state(after)).origins[0]!.indexedDB) === JSON.stringify([after])
+  const keyed = (...keys: unknown[]) => ({ records: keys.map(key => ({ key, value: 'v' })) })
+  assert.equal(takenOver(db(keyed('token')), db({ records: [{ key: 'token', value: 'rotated' }] })), true, 'a changed record')
+  assert.equal(takenOver(db(keyed('token')), db(keyed('token', 'more'))), true, 'a new record')
+  assert.equal(takenOver(db(keyed('token')), db(keyed('visitor'))), false, 'one deleted and one added: the count is the same')
+  assert.equal(takenOver(db(keyed(1)), db(keyed('1'))), false, 'the number 1 and the text 1 are two keys')
+  assert.equal(takenOver(db(keyed('a'), keyed('b')), db(keyed('a'))), false, 'a store is gone')
+  assert.equal(takenOver(db(keyed()), db(keyed('x'))), true, 'there was nothing to lose')
+  // Keys that are not plain JSON, and keys inside the record, as Playwright writes them.
+  const date = (d: string) => ({ records: [{ keyEncoded: { d }, value: 1 }] })
+  assert.equal(takenOver(db(date('2026-01-01')), db({ records: [{ keyEncoded: { d: '2026-01-01' }, value: 2 }] })), true)
+  assert.equal(takenOver(db(date('2026-01-01')), db(date('2026-01-02'))), false)
+  const inside = (id: string, extra: unknown) => ({ keyPath: 'user.id', records: [{ value: { user: { id }, extra } }] })
+  const encoded = (id: string) => ({ keyPath: 'user.id', records: [{ valueEncoded: { o: [{ k: 'user', v: { o: [{ k: 'id', v: id }], id: 2 } }, { k: 'at', v: { d: '2026-01-01' } }], id: 1 } }] })
+  assert.equal(takenOver(db(inside('me', 1)), db(inside('me', 2))), true)
+  assert.equal(takenOver(db(inside('me', 1)), db(inside('visitor', 1))), false)
+  assert.equal(takenOver(db(inside('me', 1)), db(encoded('me'))), true)
+  assert.equal(takenOver(db(encoded('me')), db(encoded('visitor'))), false)
+  const pair = (x: unknown, y: unknown, v: number) => ({ keyPathArray: ['x', 'y'], records: [{ value: { x, y, v } }] })
+  assert.equal(takenOver(db(pair(1, 2, 0)), db(pair(1, 2, 9))), true)
+  assert.equal(takenOver(db(pair(1, 2, 0)), db(pair(2, 1, 0))), false)
+  // What cannot be told keeps the old database, unless the very same record is still there.
+  const odd = (v: number) => ({ keyPath: 'id', records: [{ valueEncoded: { ref: v } }] })
+  assert.equal(takenOver(db(odd(1)), db(odd(2))), false)
+  assert.equal(takenOver(db(odd(1)), { ...db(odd(1)), version: 2 }), true)
+  for (const records of [null, 'x', [null], [{}]]) assert.equal(takenOver(db({ records }), db({ records: [{ key: 'new', value: 1 }] })), false, JSON.stringify(records))
+  const gone = state(db(keyed('a')))
+  assert.deepEqual(withoutLosses(gone, state()).origins[0]!.indexedDB, gone.origins[0]!.indexedDB, 'the whole database is gone')
+})
+
+test('a temporary failure does not replace a database that another session added to meanwhile', async () => {
+  const db = (...keys: string[]) => [{ name: 'd', version: 1, stores: [{ name: 's', records: keys.map(key => ({ key, value: key })) }] }]
+  const origins = (indexedDB: unknown[]) => [{ origin: 'https://a.example.com', localStorage: [], indexedDB }]
+  const run = async (status: number) => {
+    const { svc, fileA } = setup({ status, mutate: (state: any) => {
+      fs.writeFileSync(fileA, JSON.stringify({ ...read(fileA), origins: origins(db('old', 'theirs')) }))
+      return { ...state, origins: origins(db('old', 'ours')) }
+    } }, { usagePolicy: { minDelayMs: 0, burst: 20, retryLimit: 0 } })
+    fs.writeFileSync(fileA, JSON.stringify({ ...read(fileA), origins: origins(db('old')) }))
+    await render(svc, 'https://a.example.com/1', 'pa')
+    return read(fileA).origins[0].indexedDB
+  }
+  assert.deepEqual(await run(503), db('old', 'theirs'))
+  assert.deepEqual(await run(200), db('old', 'ours'), 'an ordinary answer: the last one to save a database wins, as before')
 })
 
 test('write-back: a changed cookie is merged into the current file with a .bak; an unchanged state writes nothing; other domains in the file survive', async () => {
