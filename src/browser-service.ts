@@ -22,7 +22,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
-import { browserRuntimeCliPath, loadBrowserRuntime, opencliLocation, opencliMissingMessage, runOpencli, runNode, type CliResult, type OpencliSource } from './deps.ts'
+import { browserRuntimeCliPath, loadBrowserRuntime, opencliMajor, opencliMissingMessage, opencliSupport, runOpencli, runNode, type CliResult, type OpencliSource } from './deps.ts'
 import { browserInstallAdvice, detectSystemBrowsers, planBrowser, type BrowserPlan, type SystemBrowser } from './system-browser.ts'
 import type { ResolvedConfig } from './config.ts'
 import { AuthProfileStore, hostAllowed, type ResolvedAuthProfile } from './auth-profiles.ts'
@@ -32,7 +32,7 @@ import { runRecipe, type AnyRecipeStep, type BrowserRecipeStep, type RecipeRunRe
 import type { OutputSpec, Postcondition } from './automation-v2.ts'
 import { BUILTIN_SCRIPTS, builtinScript, executeUserscript, validateUserscript, type UserscriptValidation } from './scripts.ts'
 import { configuredBrowserActions, configuredBrowserTools, type AutomationMode } from './freedom.ts'
-import { filterOpencliCatalog, parseOpencliCatalog, type OpencliCatalogFilter, type OpencliCatalogItem } from './opencli-catalog.ts'
+import { describeOpencliError, filterOpencliCatalog, parseOpencliCatalog, parseOpencliCatalogPage, parseOpencliFailure, parseOpencliHelp, type OpencliCatalogFilter, type OpencliCatalogItem } from './opencli-catalog.ts'
 import { UsageGovernor } from './usage-policy.ts'
 import { DEFAULT_SEARCH_TIMEOUT_MS, MAX_RESULTS, POLL_MS, SearchJudge, navigationFailure, normalizeSample, signalsExpression, stripUrl, type PlatformSpec, type SearchItem, type SearchPageResult, type Verdict } from './search-signals.ts'
 import { PolicyOverlayStore, domainBase, type AuditEntry, type ChangeMeta, type Direction, type PolicyChange, type PolicyDiff } from './policy-overlay.ts'
@@ -230,6 +230,10 @@ export interface BrowserStatus {
   headless: boolean
   opencliEnabled: boolean
   opencliInstalled: boolean
+  /** Version read from the installed OpenCLI's package.json. */
+  opencliVersion?: string
+  /** Set when the installed OpenCLI is a version this plugin does not support (3.x): every opencli.* action refuses it with this text. */
+  opencliUnsupported?: string
   opencliEntryPath?: string
   /** Where OpenCLI was found (`plugin`, `path`, `global-npm`, ...). Absent when it is not installed. */
   opencliSource?: OpencliSource
@@ -592,6 +596,11 @@ export class BrowserService {
   /** The managed policy overlay merged over the configured authProfiles and usagePolicy (see policy-overlay.ts). */
   private readonly policyStore: PolicyOverlayStore
   private opencliCatalogCache?: OpencliCatalogItem[]
+  private opencliCatalogLoading?: Promise<OpencliCatalogItem[]>
+  /** Commands whose rows came without arguments (OpenCLI 2.x): their `--help -f json` fills them in on demand. */
+  private opencliNeedsHelp = new Set<string>()
+  /** Per command: what `--help -f json` said (a failure is not remembered). */
+  private readonly opencliHelpCache = new Map<string, { args: unknown[]; domain?: string; example?: string }>()
   /** How every context of this service was created and ended. */
   private readonly held = new WeakMap<object, HeldContext>()
   /** The contexts that are not being ended yet, one-off ones included: `close()` has to save and close them. */
@@ -1332,37 +1341,131 @@ export class BrowserService {
 
   opencliAvailable(): boolean {
     if (!this.config.enabled || !this.config.opencliEnabled) return false
-    return opencliLocation() !== undefined
+    return opencliSupport().state === 'ok'
   }
 
   opencli(args: string[], opts: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<CliResult> {
-    if (!this.config.enabled) return Promise.resolve({ code: -1, stdout: '', stderr: 'dsh-browser: browser service is disabled', timedOut: false })
-    if (!this.config.opencliEnabled) return Promise.resolve({ code: -1, stdout: '', stderr: 'dsh-browser: OpenCLI is disabled', timedOut: false })
-    if (!this.opencliAvailable()) return Promise.resolve({ code: -1, stdout: '', stderr: 'dsh-browser: ' + opencliMissingMessage(), timedOut: false })
-    if (args.length < 1 || args.length > 40 || args.some(arg => typeof arg !== 'string' || arg.length > 2_000)) {
-      return Promise.resolve({ code: -1, stdout: '', stderr: 'dsh-browser: OpenCLI requires 1 to 40 arguments, each at most 2000 characters', timedOut: false })
-    }
     // OpenCLI adapters can issue real site traffic outside Playwright, so they
     // share the same approval-independent concurrency and burst buffer.
-    return this.usageGovernor.run(
-      'https://opencli.local/',
-      () => runOpencli(args, { ...opts, signal: opts.signal }),
-      opts.signal,
-    )
+    // A command that is still waiting for its turn is dropped when the service closes; one that runs is left to finish.
+    return this.runOpencliChecked(args, opts, async run => {
+      const { life } = this
+      life.check()
+      try {
+        return await this.usageGovernor.run('https://opencli.local/', () => { life.check(); return run() }, opts.signal ? AbortSignal.any([life.signal, opts.signal]) : life.signal)
+      } catch (error) {
+        life.check()
+        throw error
+      }
+    })
+  }
+
+  /** `list` and `--help`: local metadata, no site traffic, so they do not queue behind (or use up) the site pacing. */
+  private opencliLocal(args: string[], opts: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<CliResult> {
+    return this.runOpencliChecked(args, opts, run => run())
+  }
+
+  private runOpencliChecked(args: string[], opts: { timeoutMs?: number; signal?: AbortSignal }, schedule: (run: () => Promise<CliResult>) => Promise<CliResult>): Promise<CliResult> {
+    const refused = (message: string): Promise<CliResult> => Promise.resolve({ code: -1, stdout: '', stderr: 'dsh-browser: ' + message, timedOut: false })
+    if (!this.config.enabled) return refused('browser service is disabled')
+    if (!this.config.opencliEnabled) return refused('OpenCLI is disabled')
+    const support = opencliSupport()
+    if (support.state !== 'ok') return refused(support.state === 'unsupported' ? support.message : opencliMissingMessage())
+    if (args.length < 1 || args.length > 40 || args.some(arg => typeof arg !== 'string' || arg.length > 2_000)) {
+      return refused('OpenCLI requires 1 to 40 arguments, each at most 2000 characters')
+    }
+    return schedule(() => runOpencli(args, { ...opts, signal: opts.signal }))
   }
 
   opencliDoctor(signal?: AbortSignal): Promise<CliResult> {
     return this.opencli(['doctor'], { timeoutMs: 30_000, signal })
   }
 
+  /** Every adapter OpenCLI lists, once: 1.8 as one array, 2.x page by page (25 is the default page, 100 the most). A failing or malformed page is an error, never a short catalog. */
+  private async loadOpencliCatalog(version: string | undefined, life: Lease): Promise<OpencliCatalogItem[]> {
+    const list = async (args: string[]) => {
+      const result = await this.opencliLocal(['list', '-f', 'json', ...args], { timeoutMs: 60_000, signal: life.signal })
+      life.check()
+      return result
+    }
+    if ((opencliMajor(version) ?? 1) < 2) {
+      const result = await list([])
+      if (result.code !== 0 || result.timedOut) throw new Error('OpenCLI catalog failed: ' + (result.stderr || result.stdout).slice(0, 500))
+      const items = parseOpencliCatalog(result.stdout)
+      this.opencliNeedsHelp = new Set()
+      return items
+    }
+    const PAGE = 100
+    const MAX_PAGES = 60
+    const items: OpencliCatalogItem[] = []
+    let offset = 0
+    let total: number | undefined
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const result = await list(['--limit', String(PAGE), '--offset', String(offset)])
+      if (result.timedOut) throw new Error(`OpenCLI catalog failed: page at offset ${offset} timed out`)
+      if (result.code !== 0) {
+        const failure = parseOpencliFailure(result.stdout)
+        throw new Error('OpenCLI catalog failed: ' + (failure ? describeOpencliError(failure) : (result.stderr || result.stdout).slice(0, 500)))
+      }
+      const parsed = parseOpencliCatalogPage(result.stdout)
+      items.push(...parsed.items)
+      total = parsed.total ?? total
+      if (parsed.nextOffset === undefined) {
+        if (total !== undefined && items.length < total) throw new Error(`OpenCLI catalog ended early: ${items.length} of ${total} commands`)
+        this.opencliNeedsHelp = new Set(items.map(item => item.command))
+        return items.slice(0, 10_000)
+      }
+      if (parsed.nextOffset <= offset || parsed.items.length === 0) throw new Error(`OpenCLI catalog paging did not advance at offset ${offset}`)
+      offset = parsed.nextOffset
+    }
+    throw new Error(`OpenCLI catalog has more than ${MAX_PAGES * PAGE} commands; stopped`)
+  }
+
+  /** Arguments, domain and example of one command from `<site> <name> --help -f json` (same fields in 1.8 and 2.x). A failure leaves the item as it is. */
+  private async fillOpencliHelp(item: OpencliCatalogItem, signal?: AbortSignal): Promise<OpencliCatalogItem> {
+    let help = this.opencliHelpCache.get(item.command)
+    if (!help) {
+      try {
+        const words = [item.site, ...item.name.split(/\s+/)].filter(Boolean)
+        const result = await this.opencliLocal([...words, '--help', '-f', 'json'], { timeoutMs: 20_000, signal })
+        const parsed = result.code === 0 && !result.timedOut ? parseOpencliHelp(result.stdout) : undefined
+        if (parsed) { help = parsed; this.opencliHelpCache.set(item.command, parsed) }
+      } catch { /* this item stays without arguments */ }
+    }
+    return help ? { ...item, args: help.args, ...help.domain ? { domain: help.domain } : {}, ...help.example ? { example: help.example } : {} } : item
+  }
+
   async opencliCatalog(filter: OpencliCatalogFilter = {}, signal?: AbortSignal): Promise<OpencliCatalogItem[]> {
     if (!this.config.opencliEnabled) throw new Error('dsh-browser: OpenCLI is disabled')
+    const support = opencliSupport()
+    if (support.state === 'unsupported') throw new Error('dsh-browser: ' + support.message)
+    // Each caller stops its own waiting when it is cancelled or the service closes.
+    const call = new Lease(this.life, signal)
+    call.check()
     if (!this.opencliCatalogCache) {
-      const result = await this.opencli(['list', '-f', 'json'], { timeoutMs: 60_000, signal })
-      if (result.code !== 0 || result.timedOut) throw new Error('OpenCLI catalog failed: ' + (result.stderr || result.stdout).slice(0, 500))
-      this.opencliCatalogCache = parseOpencliCatalog(result.stdout)
+      // One load is shared by every caller, so no caller's signal may end it; only the service closing does.
+      let loading = this.opencliCatalogLoading
+      if (!loading) {
+        const own = this.loadOpencliCatalog(support.state === 'ok' ? support.version : undefined, this.life)
+          .then(items => (this.opencliCatalogCache = items))
+          .finally(() => { if (this.opencliCatalogLoading === own) this.opencliCatalogLoading = undefined })
+        own.catch(() => {})
+        loading = this.opencliCatalogLoading = own
+      }
+      await call.race(loading).catch((error: unknown) => {
+        throw signal?.aborted ? new Error('dsh-browser: aborted while waiting for the OpenCLI catalog') : error
+      })
     }
-    return filterOpencliCatalog(this.opencliCatalogCache, filter)
+    const found = filterOpencliCatalog(this.opencliCatalogCache ?? [], filter)
+    // 2.x rows carry no arguments and the model needs them: for a short answer they come from the command's own help, three at a time.
+    if (found.length === 0 || found.length > 10 || !found.some(item => this.opencliNeedsHelp.has(item.command))) return found
+    const filled: OpencliCatalogItem[] = []
+    for (let start = 0; start < found.length; start += 3) {
+      call.check()
+      filled.push(...await Promise.all(found.slice(start, start + 3).map(item => this.opencliNeedsHelp.has(item.command) ? this.fillOpencliHelp(item, call.signal) : item)))
+    }
+    call.check()
+    return filled
   }
 
   async crawl(startUrls: readonly string[], opts: { maxPages?: number; maxDepth?: number; sameOrigin?: boolean; maxCharsPerPage?: number; signal?: AbortSignal } = {}): Promise<CrawlResult> {
@@ -2555,7 +2658,8 @@ export class BrowserService {
         chromiumInstalled = fs.existsSync(chromiumExecutablePath)
       }
     } catch { chromiumInstalled = false }
-    const opencli = opencliLocation()
+    const support = opencliSupport()
+    const opencli = support.state === 'missing' ? undefined : support.location
     const opencliInstalled = opencli !== undefined
     const resolvedOpencliEntryPath = opencli ? path.resolve(opencli.entry) : undefined
     const runtimeWarnings = this.config.browserRuntime === 'patchright'
@@ -2572,6 +2676,8 @@ export class BrowserService {
       runtimeWarnings.push(`Expected Chromium executable is missing: ${chromiumExecutablePath ?? '(unknown)'}. ${this.launchFailure(plan)}`)
     }
     // OpenCLI is optional (it is not a dependency of this package), so its absence is reported as a hint, not a warning.
+    // A version this plugin does not support is a warning: it is installed and enabled, and every opencli.* action refuses it.
+    if (this.config.opencliEnabled && support.state === 'unsupported') runtimeWarnings.push(support.message)
     runtimeWarnings.push(...this.config.configWarnings)
     this.refreshPolicy()
     if (this.policyStore.warning) runtimeWarnings.push(this.policyStore.warning)
@@ -2585,6 +2691,8 @@ export class BrowserService {
       opencliInstalled,
       ...resolvedOpencliEntryPath ? { opencliEntryPath: resolvedOpencliEntryPath } : {},
       ...opencli ? { opencliSource: opencli.source } : {},
+      ...support.state !== 'missing' && support.version ? { opencliVersion: support.version } : {},
+      ...support.state === 'unsupported' ? { opencliUnsupported: support.message } : {},
       ...this.config.opencliEnabled && !opencliInstalled ? { opencliInstallHint: opencliMissingMessage() } : {},
       automationMode: this.config.automationMode,
       exposedTools: configuredBrowserTools(this.config.automationMode, this.config.automationAssets, this.config.enabled, this.config.toolSurface),

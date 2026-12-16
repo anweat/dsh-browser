@@ -23,7 +23,7 @@
         #   enabled: true        # 默认 false
         #   timeoutMs: 30000     # 一次审查最多等多久 1000–120000 毫秒，超时就询问。默认 30000
         #   reuseMs: 600000      # 通过的结论复用多久 0–3600000 毫秒，0 = 每次都审。默认 600000
-        opencliEnabled: true     # OpenCLI（站点 adapter 与 Chrome Browser Bridge）总开关。默认 true；OpenCLI 需要另外安装（npm i -g @jackwener/opencli），没装时只是 opencli.* 不可用
+        opencliEnabled: true     # OpenCLI（站点 adapter 与 Chrome Browser Bridge）总开关。默认 true；OpenCLI 需要另外安装（npm i -g @jackwener/opencli@2），没装时只是 opencli.* 不可用
 
         # ── 浏览器 ──────────────────────────────────────────────────────────
         browserRuntime: playwright # 驱动：playwright（默认）| patchright（仅 Chromium，对反爬检测更友好）

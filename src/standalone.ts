@@ -189,7 +189,7 @@ export function createStandaloneBrowser(options: StandaloneBrowserOptions): Stan
       if (!a.group && !a.action && !a.query) {
         try {
           const status = await service.status()
-          env.runtime = { chromiumInstalled: status.chromiumInstalled, browserReady: status.browser.ready, opencliInstalled: status.opencliInstalled, opencliEnabled: status.opencliEnabled }
+          env.runtime = { chromiumInstalled: status.chromiumInstalled, browserReady: status.browser.ready, opencliInstalled: status.opencliInstalled, opencliEnabled: status.opencliEnabled, ...status.opencliUnsupported ? { opencliVersion: status.opencliVersion } : {} }
         } catch { /* runtime facts are best-effort */ }
       }
       const value = renderIndex(a, env)
