@@ -16,7 +16,7 @@ export interface LoginProfileViewRow {
  * The answer of the "open login page" button: a message (Chinese, from the plugin) and, when the page could not be opened, the address to open by hand.
  * `opened` means the page was opened for a site with no quick check: the window stays and the person presses "check" after logging in.
  */
-export interface LoginOpenAnswer { ok: boolean; result?: 'login_complete' | 'opened' | 'timeout' | 'not_connected' | 'unsupported' | 'busy' | 'refused' | 'error' | (string & {}); message: string; loginUrl?: string }
+export interface LoginOpenAnswer { ok: boolean; result?: 'login_complete' | 'needs_login' | 'opened' | 'timeout' | 'not_connected' | 'unsupported' | 'busy' | 'refused' | 'error' | (string & {}); message: string; loginUrl?: string }
 
 /** Platforms used with one login file (AuthProfile), with what searches and reads last saw. An older plugin sends none. */
 export interface AuthLoginViewRow { id: string; platforms: string[]; status: LoginStatusRowView[] }

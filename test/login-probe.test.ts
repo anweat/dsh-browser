@@ -638,7 +638,7 @@ test('openLogin: polls the quick check every 3 s (no row written while it says n
 })
 
 test('openLogin: cookies present but whoami cannot confirm: the row is unverified, the result is still login_complete (confirmed by the next search), the window is released', { timeout: 20_000 }, async () => {
-  for (const whoami of [run(0, JSON.stringify({ logged_in: false })), run(1, V2_JSON('SELECTOR_FAILED', 'page changed', 1)), run(2, V2_JSON('unknown_command', 'no whoami', 2))]) {
+  for (const whoami of [run(1, V2_JSON('SELECTOR_FAILED', 'page changed', 1)), run(2, V2_JSON('unknown_command', 'no whoami', 2))]) {
     const t = rig()
     statusAnswer(t, { cookiesAfter: 1, whoami })
     const waiting = open(t, { profile: 'work', platform: 'zhihu' })
@@ -653,6 +653,22 @@ test('openLogin: cookies present but whoami cannot confirm: the row is unverifie
     assert.deepEqual(actions(t), ['navigate', 'close-window'])
     await t.svc.close()
   }
+})
+
+test('openLogin: cookies present but whoami says not logged in: that stays the answer and the row, and the window stays for the person', { timeout: 20_000 }, async () => {
+  const t = rig()
+  statusAnswer(t, { cookiesAfter: 1, whoami: run(0, JSON.stringify({ logged_in: false })) })
+  const waiting = open(t, { profile: 'work', platform: 'zhihu' })
+  await settle()
+  await t.clock.advance(3 * SEC)
+  const done = await waiting
+  assert.deepEqual([done.ok, done.result], [false, 'needs_login'])
+  assert.match(done.message, /还没有登录.*「检查」/)
+  const stored = (await rowOf(t, 'work', 'zhihu'))!
+  assert.deepEqual([stored.state, stored.evidence, stored.lastOkAt], ['needs_login', 'checked', undefined])
+  assert.deepEqual(actions(t), ['navigate'], 'an old cookie is found at once: the person may still be typing')
+  await t.svc.close()
+  assert.deepEqual(actions(t), ['navigate', 'close-window'])
 })
 
 test('openLogin: a transient error of the quick check is asked again; not_connected while waiting stops, releases and says so; no row is written', { timeout: 20_000 }, async () => {

@@ -96,7 +96,8 @@ export interface LoginProbeResult {
 /** What the card's "open login page" button gets back. */
 export interface LoginOpenResult {
   ok: boolean
-  result: 'login_complete' | 'opened' | 'timeout' | 'not_connected' | 'unsupported' | 'busy' | 'refused' | 'error'
+  /** `needs_login`: there are cookies, but the site says nobody is logged in; the window stays open. */
+  result: 'login_complete' | 'needs_login' | 'opened' | 'timeout' | 'not_connected' | 'unsupported' | 'busy' | 'refused' | 'error'
   /** In Chinese, for the card. */
   message: string
   /** For `unsupported` and `refused`: the address to open by hand, when there is one. */
@@ -338,7 +339,7 @@ export class LoginService {
    *
    * While the person logs in it asks the quick check (`auth status`, through the governed path, no row written) every
    * 3 seconds, up to 5 minutes. Cookies present: the `whoami` check confirms it and records the row, then the window is
-   * released. A site with no quick check is not polled: the window stays for the person (`opened`) until `close()`.
+   * released; if it says nobody is logged in, that is the answer and the window stays. A site with no quick check is not polled: the window stays for the person (`opened`) until `close()`.
    * Only the card calls this. It does not hold a usage-governor slot while waiting (each quick check takes one briefly),
    * and one login at a time per profile is allowed.
    */
@@ -380,17 +381,22 @@ export class LoginService {
       }
       const waited = await this.waitForLogin(input.profile, platform, lease.signal)
       lease.check()
+      const keepWindow = () => { navigated = false; this.keptLogins.set(keptKey, { site, ...contextId ? { contextId } : {} }) }
       if (waited === 'unsupported') {
-        navigated = false
-        this.keptLogins.set(keptKey, { site, ...contextId ? { contextId } : {} })
+        keepWindow()
         return { ok: true, result: 'opened', message: `已在 Chrome profile${where}里打开登录页，登完后在卡片上点「检查」。` }
       }
       if (waited === 'not_connected') return { ok: false, result: 'not_connected', message: `Chrome profile${where}没有连接到 OpenCLI。请在 Chrome 里打开这个 profile（装有 OpenCLI Browser Bridge 扩展），再试一次。` }
       if (waited === 'timeout') return { ok: false, result: 'timeout', message: '等了 5 分钟还没登录，登录页已不再等待。需要时再点一次。' }
-      // The cookies are there: the whoami check confirms and records; if it cannot, the row is "unverified".
+      // The cookies are there: the whoami check settles it and records that; only if it cannot tell, the row is "unverified".
       const confirmed = await lease.race(this.check({ profile: input.profile, platform }))
       lease.check()
       if (confirmed.result === 'ready') return { ok: true, result: 'login_complete', message: `登录完成：${platform}（${where}）。` }
+      if (confirmed.result === 'needs_login') {
+        // The check has recorded it. Cookies of an old login are found at the first look, so the person may still be at it.
+        keepWindow()
+        return { ok: false, result: 'needs_login', message: `${platform} 说 Chrome profile${where}还没有登录（找到的可能是旧的登录信息）。登录页留着，登完后在卡片上点「检查」。` }
+      }
       try { this.statusStore().probed({ profile: input.profile, platform, result: 'cookie_present' }) } catch { /* ignore */ }
       return { ok: true, result: 'login_complete', message: `登录页上已经有 ${platform} 的登录信息，但暂时没法当场确认；下一次搜索会再确认一次。` }
     } catch (error) {
