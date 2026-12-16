@@ -14,8 +14,11 @@ import type { SettingsFieldSpec, SettingsFormScope, SettingsFieldState, Settings
 import { type LineIssue } from './properties-form.ts';
 import { type PolicyFieldName } from './policy-fields.ts';
 import { type AuthProfileEntry } from './auth-profiles-form.ts';
+import { type LoginProfileEntry } from './login-profiles-form.ts';
+import { type PageEntry } from './login-help-form.ts';
+import { type RateEntry, type StrategyEntry, type WarmEntry } from './login-routing-form.ts';
 import { type PromptDefaults, type PromptExtraEntry, type PromptExtraKind, type PromptExtraValue, type PromptTextFieldId } from './prompts-form.ts';
-export type SectionField = 'enabled' | 'automationMode' | 'toolSurface' | 'browserRuntime' | 'channel' | 'headless' | 'opencliEnabled' | 'autoInstall' | 'storageStatePath' | 'defaultAuthProfile' | 'executablePath' | 'snapshotDir' | 'verbose' | 'cdpPort' | 'maxSessions' | 'downloadDir' | 'downloadMaxBytes' | 'allowPrivateHosts' | 'viewportMode' | 'viewportWidth' | 'viewportHeight' | 'userAgent' | 'locale' | 'timezoneId' | 'proxyServer' | 'proxyBypass';
+export type SectionField = 'enabled' | 'automationMode' | 'toolSurface' | 'browserRuntime' | 'channel' | 'headless' | 'opencliEnabled' | 'autoInstall' | 'storageStatePath' | 'defaultAuthProfile' | 'defaultLoginProfile' | 'executablePath' | 'snapshotDir' | 'verbose' | 'cdpPort' | 'maxSessions' | 'downloadDir' | 'downloadMaxBytes' | 'allowPrivateHosts' | 'viewportMode' | 'viewportWidth' | 'viewportHeight' | 'userAgent' | 'locale' | 'timezoneId' | 'proxyServer' | 'proxyBypass';
 /** Retained name for callers that predate the section/JSON split. */
 export type SettingField = SectionField;
 /** One control's state, as the shared form model reports it. */
@@ -124,6 +127,17 @@ export declare class BrowserSettingsController {
         editPolicyKey: (field: PolicyFieldName, key: string, text: string) => void;
         saveAuthProfile: (id: string, entry: AuthProfileEntry) => void;
         removeAuthProfile: (id: string) => void;
+        saveLoginProfile: (id: string, entry: LoginProfileEntry) => void;
+        removeLoginProfile: (id: string) => void;
+        saveLoginStrategy: (platform: string, entry: StrategyEntry) => void;
+        removeLoginStrategy: (platform: string) => void;
+        setLoginScope: (ids: string[]) => void;
+        saveSiteRate: (platform: string, entry: RateEntry) => void;
+        removeSiteRate: (platform: string) => void;
+        setWarmTabs: (entry: WarmEntry) => void;
+        saveLoginPage: (platform: string, entry: PageEntry) => void;
+        removeLoginPage: (platform: string) => void;
+        setLoginMuted: (platforms: string[]) => void;
         resetPromptExtras: () => void;
         setPromptExtra: (kind: PromptExtraKind, key: string, value: PromptExtraValue | undefined) => void;
         hooks: {
@@ -192,6 +206,26 @@ export declare class BrowserSettingsController {
     saveAuthProfile(id: string, entry: AuthProfileEntry): void;
     /** Remove one profile from the baseline configuration. */
     removeAuthProfile(id: string): void;
+    private stageLoginProfiles;
+    /** Add or replace one login profile. A blank OpenCLI profile is left out (OpenCLI's own default). */
+    saveLoginProfile(id: string, entry: LoginProfileEntry): void;
+    /** Remove one login profile; a default that named it is cleared with it, so the save is not left pointing at nothing. */
+    removeLoginProfile(id: string): void;
+    private stageStrategies;
+    saveLoginStrategy(platform: string, entry: StrategyEntry): void;
+    removeLoginStrategy(platform: string): void;
+    /** Stage the user's scope; an empty list clears the setting (not limited). */
+    setLoginScope(ids: string[]): void;
+    private stageRates;
+    saveSiteRate(platform: string, entry: RateEntry): void;
+    removeSiteRate(platform: string): void;
+    setWarmTabs(entry: WarmEntry): void;
+    private stagePages;
+    /** Add or replace one platform's addresses; an empty address falls back to the built-in one, and an entry with neither is removed. */
+    saveLoginPage(platform: string, entry: PageEntry): void;
+    removeLoginPage(platform: string): void;
+    /** Stage the platforms muted from login suggestions; an empty list clears the setting. */
+    setLoginMuted(platforms: string[]): void;
     snapshot(): BrowserCardState;
     dispose(): void;
     private project;

@@ -35,6 +35,40 @@ export declare function checkProxyServer(value: unknown, label: string, fail: Fa
 export declare function checkProxyBypass(value: unknown, label: string, fail: Fail): string;
 /** A directory setting must be an absolute path (POSIX, drive letter, or UNC); a relative one would depend on the host's working directory. */
 export declare function checkAbsoluteDirectory(value: unknown, label: string, fail: Fail): string;
+export declare const LOGIN_PROFILE_ID: RegExp;
+export declare const LOGIN_PLATFORM_ID: RegExp;
+export declare const LOGIN_MAX_PROFILES = 16;
+export declare const LOGIN_MAX_PLATFORMS = 50;
+export declare const LOGIN_LABEL_MAX = 40;
+export declare const LOGIN_OPENCLI_PROFILE_MAX = 64;
+/** One OpenCLI profile alias or contextId: trimmed, 1-64 characters, no whitespace, not starting with `-` (it is passed to `--profile`). */
+export declare function checkOpencliProfile(value: unknown, label: string, fail: Fail): string;
+export declare function checkLoginLabel(value: unknown, label: string, fail: Fail): string;
+export declare const LOGIN_STRATEGY_MODES: readonly ["fixed", "failover"];
+export type LoginStrategyMode = typeof LOGIN_STRATEGY_MODES[number];
+/** A strategy lists 1 to 8 profiles. */
+export declare const LOGIN_STRATEGY_MAX_PROFILES = 8;
+/** The default spacing between two searches of one profile on one site, in milliseconds. */
+export declare const SITE_RATE_DEFAULT: {
+    readonly minIntervalMs: 2000;
+    readonly maxIntervalMs: 4000;
+};
+export declare const SITE_RATE_LIMIT_MS = 600000;
+export declare const WARM_IDLE_MIN_SECONDS = 30;
+export declare const WARM_IDLE_MAX_SECONDS = 3600;
+export declare const WARM_IDLE_DEFAULT_SECONDS = 300;
+export declare function checkStrategyMode(value: unknown, label: string, fail: Fail): LoginStrategyMode;
+/** One interval in milliseconds: a whole number from 0 to 600000. */
+export declare function checkIntervalMs(value: unknown, label: string, fail: Fail): number;
+/** A rate entry: `maxIntervalMs` is optional (it then equals the minimum) and may not be below the minimum. */
+export declare function checkSiteRate(value: unknown, label: string, fail: Fail): {
+    minIntervalMs: number;
+    maxIntervalMs: number;
+};
+export declare function checkIdleSeconds(value: unknown, label: string, fail: Fail): number;
+export declare const LOGIN_URL_MAX = 300;
+/** One login or register address: `https` only, at most 300 characters, no whitespace or control characters, no user:password. */
+export declare function checkHttpsUrl(value: unknown, label: string, fail: Fail): string;
 /** The Fail type for callers that do not import it separately. */
 export type RuleFail = Fail;
 export {};
