@@ -136,6 +136,7 @@ read_image({"file_path":"<上一步返回的 path>"})
 | `opencliEnabled` | `true` | OpenCLI 总开关；没装 OpenCLI 时只是 `opencli.*` 不可用 |
 | `authProfiles` / `defaultAuthProfile` | 空 | 按域名限定的登录态（`allowedDomains`、`storageStatePath`、`persistState`） |
 | `loginStrategies` / `loginScope` / `siteRates` / `warmTabs` | 空 | 在登录 profile 之上：平台策略（固定 / 按序切换，不因验证码或风控换号）、你设的范围、同站点搜索间隔（默认 2–4 秒）、保留标签页及空闲释放（默认开、300 秒），见 [登录态复用与 OpenCLI](https://github.com/anweat/dsh-browser/blob/master/docs/guide/login-and-opencli.md#opencli-登录-profile) |
+| `loginPages` / `loginSuggestions` | 空 | 登录页 / 注册页地址（https，覆盖内置地址；卡片的“打开登录页”按钮打开这个地址，不用 OpenCLI 控制页面）；不再给登录建议的平台。 |
 | `loginProfiles` / `defaultLoginProfile` | 空 | OpenCLI 登录 profile：平台搜索按平台选 Chrome profile（`label`、`opencliProfile`、`platforms`）；留空即关闭，见 [登录态复用与 OpenCLI](https://github.com/anweat/dsh-browser/blob/master/docs/guide/login-and-opencli.md#opencli-登录-profile) |
 | `allowPrivateHosts` | `false` | 允许 agent 把 localhost / 内网地址写进登录域名 |
 | `downloadDir` / `downloadMaxBytes` | `$DSH_HOME/data/browser/downloads` / 100 MiB | 下载目录与单个文件上限 |

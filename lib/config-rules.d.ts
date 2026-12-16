@@ -66,6 +66,9 @@ export declare function checkSiteRate(value: unknown, label: string, fail: Fail)
     maxIntervalMs: number;
 };
 export declare function checkIdleSeconds(value: unknown, label: string, fail: Fail): number;
+export declare const LOGIN_URL_MAX = 300;
+/** One login or register address: `https` only, at most 300 characters, no whitespace or control characters, no user:password. */
+export declare function checkHttpsUrl(value: unknown, label: string, fail: Fail): string;
 /** The Fail type for callers that do not import it separately. */
 export type RuleFail = Fail;
 export {};

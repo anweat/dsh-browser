@@ -7,7 +7,7 @@
  * @module dsh-browser/client/group-login
  */
 import { type Card } from './field-rows.tsx';
-export declare const LOGIN_FIELDS: readonly ["defaultLoginProfile", "loginStrategies", "loginScope", "siteRates", "warmTabs"];
+export declare const LOGIN_FIELDS: readonly ["defaultLoginProfile", "loginStrategies", "loginScope", "siteRates", "warmTabs", "loginPages", "loginSuggestions"];
 export declare function LoginGroup({ card }: {
     card: Card;
 }): import("react").JSX.Element;

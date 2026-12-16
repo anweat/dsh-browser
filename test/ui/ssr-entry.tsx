@@ -37,6 +37,9 @@ export interface RenderOptions {
   /** Check answers by `profile|platform`, and checks in flight. */
   loginAnswers?: Record<string, Record<string, unknown>>
   loginChecking?: Record<string, boolean>
+  /** "Open login page" in flight, and its answers, by `profile|platform`. */
+  loginOpening?: Record<string, boolean>
+  loginOpenAnswers?: Record<string, Record<string, unknown>>
   /** What the running plugin reports it ignored in its configuration. */
   configWarnings?: string[]
   /** What the plugin's `runtime` endpoint reports (which browser would launch, whether OpenCLI is installed). */
@@ -80,7 +83,7 @@ export function renderCard(options: RenderOptions = {}): { html: string; missing
     audit: [{ revision: 3, at: '2026-01-01T00:00:00Z', source: 'agent', session: 'session:x', action: 'runtime.set_usage_policy', reason: 'rate limited', direction: 'tighten', changes: ['usagePolicy.minDelayMs: 750 -> 2000 (stricter)'] }],
     ...options.policyReport,
   } }
-  const loginState = { loading: false, failed: options.loginView === undefined, checking: options.loginChecking ?? {}, answers: options.loginAnswers ?? {}, ...options.loginView ? { view: options.loginView } : {} }
+  const loginState = { loading: false, failed: options.loginView === undefined, checking: options.loginChecking ?? {}, answers: options.loginAnswers ?? {}, opening: options.loginOpening ?? {}, openAnswers: options.loginOpenAnswers ?? {}, ...options.loginView ? { view: options.loginView } : {} }
   const props = {
     view: 'page', t,
     useBrowserSettings: (select: (state: unknown) => unknown) => select(settings),
@@ -88,7 +91,7 @@ export function renderCard(options: RenderOptions = {}): { html: string; missing
     usePromptsStatus: (select: (state: unknown) => unknown) => select(status),
     usePolicyStatus: (select: (state: unknown) => unknown) => select(policyState),
     useLoginStatus: (select: (state: unknown) => unknown) => select(loginState),
-    refreshLoginStatus: noop, checkLogin: noop,
+    refreshLoginStatus: noop, checkLogin: noop, openLogin: noop,
     refreshPolicyStatus: noop, clearPolicyOverlay: noop,
     ...injected, hooks: undefined,
     refreshPromptsStatus: noop, exportPromptDefaults: noop, hidePromptDefaults: noop,

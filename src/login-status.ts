@@ -21,10 +21,12 @@ export interface LoginStatusRow {
   platform: string
   action: LoginAction
   state: LoginState
-  /** `observed`: a real search saw it; `checked`: the user pressed "check". */
-  evidence: 'observed' | 'checked'
+  /** `observed`: a real search saw it; `checked`: the user pressed "check" (or finished a login); `probed`: the quick cookie check before a search. */
+  evidence: 'observed' | 'checked' | 'probed'
   at: string
   lastOkAt?: string
+  /** When a quick check (`auth status`) last looked, whatever it found. */
+  probedAt?: string
   code?: string
 }
 
@@ -115,12 +117,54 @@ export class LoginStatusStore {
       const row: StoredRow = {
         profile, platform, action, state, evidence, at,
         ...next === 'ready' ? { lastOkAt: at } : before?.lastOkAt ? { lastOkAt: before.lastOkAt } : {},
+        ...before?.probedAt ? { probedAt: before.probedAt } : {},
         ...code ? { code } : {},
       }
       this.rows.set(key, row)
       this.trim()
       this.schedule()
     } catch (error) { this.log(`login status was not recorded: ${String(error instanceof Error ? error.message : error).slice(0, 200)}`) }
+  }
+
+  /**
+   * Record what a quick check (`auth status`, cookies only) found. Never throws.
+   * - `not_logged_in`: the state becomes `needs_login`, evidence `probed`.
+   * - `cookie_present`: the cookies are there, which does not prove a login works. A `ready` (or `blocked`) row keeps
+   *   its state and only gets `probedAt`; any other row, or none, becomes `unverified`.
+   * - `error`: the state is kept (unknown without a row), the code is set, and `probedAt` is set so a failing check is
+   *   not repeated before every search.
+   */
+  probed(input: { profile: string; platform: string; result: 'not_logged_in' | 'cookie_present' | 'error'; code?: string }): void {
+    try {
+      const { profile, platform, result } = input
+      if (typeof profile !== 'string' || typeof platform !== 'string' || !profile || !platform) return
+      const key = keyOf(profile, platform, 'search')
+      const before = this.rows.get(key)
+      const at = this.now()
+      const code = typeof input.code === 'string' && SHORT.test(input.code) ? input.code : undefined
+      let row: StoredRow
+      if (result === 'not_logged_in') {
+        row = { profile, platform, action: 'search', state: 'needs_login', evidence: 'probed', at, probedAt: at, ...before?.lastOkAt ? { lastOkAt: before.lastOkAt } : {} }
+      } else if (result === 'cookie_present') {
+        if (before && (before.state === 'ready' || before.state === 'blocked')) row = { ...before, probedAt: at }
+        else row = { profile, platform, action: 'search', state: 'unverified', evidence: 'probed', at, probedAt: at, ...before?.lastOkAt ? { lastOkAt: before.lastOkAt } : {} }
+      } else {
+        row = before
+          ? { ...before, probedAt: at, ...code ? { code } : {} }
+          : { profile, platform, action: 'search', state: 'unknown', evidence: 'probed', at, probedAt: at, ...code ? { code } : {} }
+      }
+      this.rows.set(key, row)
+      this.trim()
+      this.schedule()
+    } catch (error) { this.log(`login probe was not recorded: ${String(error instanceof Error ? error.message : error).slice(0, 200)}`) }
+  }
+
+  /** One row, for the plan. */
+  rowOf(profile: string, platform: string, action: LoginAction = 'search'): LoginStatusRow | undefined {
+    const row = this.rows.get(keyOf(profile, platform, action))
+    if (!row) return undefined
+    const { profile: _profile, ...rest } = row
+    return rest
   }
 
   private trim(): void {
@@ -184,8 +228,9 @@ function cleanRow(raw: unknown): StoredRow | undefined {
   const at = text(row.at, 40)
   if (!profile || !platform || !at || Number.isNaN(Date.parse(at))) return undefined
   if (!LOGIN_ACTIONS.includes(row.action as LoginAction) || !STATES.includes(row.state as LoginState)) return undefined
-  if (row.evidence !== 'observed' && row.evidence !== 'checked') return undefined
+  if (row.evidence !== 'observed' && row.evidence !== 'checked' && row.evidence !== 'probed') return undefined
   const lastOkAt = text(row.lastOkAt, 40)
+  const probedAt = text(row.probedAt, 40)
   const code = typeof row.code === 'string' && SHORT.test(row.code) ? row.code : undefined
-  return { profile, platform, action: row.action as LoginAction, state: row.state as LoginState, evidence: row.evidence, at, ...lastOkAt && !Number.isNaN(Date.parse(lastOkAt)) ? { lastOkAt } : {}, ...code ? { code } : {} }
+  return { profile, platform, action: row.action as LoginAction, state: row.state as LoginState, evidence: row.evidence, at, ...lastOkAt && !Number.isNaN(Date.parse(lastOkAt)) ? { lastOkAt } : {}, ...probedAt && !Number.isNaN(Date.parse(probedAt)) ? { probedAt } : {}, ...code ? { code } : {} }
 }

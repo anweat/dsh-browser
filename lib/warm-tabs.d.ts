@@ -9,6 +9,15 @@
 import type { FetchLike } from './login-connectivity.ts';
 import { type TurnClock } from './site-turns.ts';
 export declare const DAEMON_COMMAND_URL = "http://127.0.0.1:19825/command";
+/**
+ * One POST to the OpenCLI daemon's `/command`: the one HTTP path both the warm-tab release and the login page use.
+ * Resolves with the HTTP verdict and the JSON body (undefined when it is not JSON); rejects on a network error, on the
+ * time limit, or when `signal` aborts. The timeout also bounds a fetch that ignores its signal.
+ */
+export declare function postDaemonCommand(fetcher: FetchLike | undefined, body: unknown, timeoutMs: number, signal?: AbortSignal): Promise<{
+    ok: boolean;
+    data: unknown;
+}>;
 /** Platforms whose OpenCLI site name differs from the platform id (none today). */
 export declare const SITE_NAMES: Readonly<Record<string, string>>;
 export declare const siteOf: (platform: string) => string;

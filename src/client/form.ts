@@ -22,6 +22,7 @@ import { propertyDocs, type DocLang } from './property-docs.ts'
 import { POLICY_SPECS, defaultOf, parsePolicyText, valueText, type PolicyFieldName } from './policy-fields.ts'
 import { parseProfiles, validAuthProfiles, type AuthProfileEntry } from './auth-profiles-form.ts'
 import { parseLoginProfiles, validLoginProfiles, type LoginProfileEntry } from './login-profiles-form.ts'
+import { parseMuted, parsePages, validLoginPages, validLoginSuggestions, type PageEntry } from './login-help-form.ts'
 import { parseRates, parseScope, parseStrategies, parseWarm, validLoginScope, validLoginStrategies, validSiteRates, validWarmTabs, type RateEntry, type StrategyEntry, type WarmEntry } from './login-routing-form.ts'
 import { PROMPT_TEXT_FIELDS, extraEntries, withExtraEntry, canonicalPrompts, pruneDefaultExtras, type PromptDefaults, type PromptExtraEntry, type PromptExtraKind, type PromptExtraValue, extrasText, getAt, setAt, validExtras, validPrompts, withExtras, type PromptTextFieldId } from './prompts-form.ts'
 
@@ -229,6 +230,8 @@ export const JSON_FIELD_SPECS: readonly SettingsFieldSpec[] = [
   stringArrayField('loginScope', validLoginScope),
   jsonField('siteRates', validSiteRates),
   jsonField('warmTabs', validWarmTabs),
+  jsonField('loginPages', validLoginPages),
+  jsonField('loginSuggestions', validLoginSuggestions),
   stringArrayField('args'),
 ] as const
 
@@ -298,6 +301,9 @@ export class BrowserSettingsController {
       saveSiteRate: (platform: string, entry: RateEntry) => this.saveSiteRate(platform, entry),
       removeSiteRate: (platform: string) => this.removeSiteRate(platform),
       setWarmTabs: (entry: WarmEntry) => this.setWarmTabs(entry),
+      saveLoginPage: (platform: string, entry: PageEntry) => this.saveLoginPage(platform, entry),
+      removeLoginPage: (platform: string) => this.removeLoginPage(platform),
+      setLoginMuted: (platforms: string[]) => this.setLoginMuted(platforms),
       resetPromptExtras: () => this.resetPromptExtras(),
       setPromptExtra: (kind: PromptExtraKind, key: string, value: PromptExtraValue | undefined) => this.setPromptExtra(kind, key, value),
     }
@@ -649,6 +655,39 @@ export class BrowserSettingsController {
     const stored = this.scope.getSnapshot().value?.warmTabs
     const same = JSON.stringify(entry) === JSON.stringify(parseWarm(spec.format(stored)))
     this.form.actions().edit('warmTabs', same ? spec.format(stored) : JSON.stringify({ enabled: entry.enabled, idleSeconds: entry.idleSeconds }, null, 2))
+  }
+
+  // --- OpenCLI login help: the addresses and the muted platforms --------------------------------------------------------
+
+  private stagePages(next: Record<string, PageEntry>): void {
+    const spec = ALL_FIELD_SPECS.find(entry => entry.field === 'loginPages')!
+    const stored = this.scope.getSnapshot().value?.loginPages
+    const canonical = (map: Record<string, PageEntry>) => JSON.stringify(Object.keys(map).sort().map(platform => [platform, map[platform]!.loginUrl ?? '', map[platform]!.registerUrl ?? '']))
+    const same = canonical(next) === canonical(parsePages(spec.format(stored)))
+    this.form.actions().edit('loginPages', same ? spec.format(stored) : Object.keys(next).length ? JSON.stringify(next, null, 2) : '')
+  }
+
+  /** Add or replace one platform's addresses; an empty address falls back to the built-in one, and an entry with neither is removed. */
+  saveLoginPage(platform: string, entry: PageEntry): void {
+    const clean: PageEntry = { ...entry.loginUrl?.trim() ? { loginUrl: entry.loginUrl.trim() } : {}, ...entry.registerUrl?.trim() ? { registerUrl: entry.registerUrl.trim() } : {} }
+    const current = parsePages(this.form.field('loginPages').text)
+    if (clean.loginUrl || clean.registerUrl) current[platform] = clean
+    else delete current[platform]
+    this.stagePages(current)
+  }
+
+  removeLoginPage(platform: string): void {
+    const current = parsePages(this.form.field('loginPages').text)
+    delete current[platform]
+    this.stagePages(current)
+  }
+
+  /** Stage the platforms muted from login suggestions; an empty list clears the setting. */
+  setLoginMuted(platforms: string[]): void {
+    const spec = ALL_FIELD_SPECS.find(entry => entry.field === 'loginSuggestions')!
+    const stored = this.scope.getSnapshot().value?.loginSuggestions
+    const same = JSON.stringify(platforms) === JSON.stringify(parseMuted(spec.format(stored)))
+    this.form.actions().edit('loginSuggestions', same ? spec.format(stored) : platforms.length ? JSON.stringify({ muted: platforms }, null, 2) : '')
   }
 
   snapshot(): BrowserCardState { return this.store.getSnapshot() }

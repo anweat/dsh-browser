@@ -47,14 +47,25 @@ export declare function resolveLoginRouting(input: LoginRoutingInput, profileIds
 export declare function rateFor(routing: ResolvedLoginRouting, platform: string): SiteRate;
 /** How long a "needs login" seen by a search or a check keeps a candidate out of the plan. */
 export declare const NEEDS_LOGIN_SKIP_MS: number;
+/** A "unknown" or "unverified" state is looked at again by a quick check after this long. */
+export declare const PROBE_RECHECK_MS: number;
+/** A search that worked this recently makes a quick check pointless. */
+export declare const PROBE_FRESH_OK_MS: number;
+/** The id of the implicit candidate: no login profile serves the platform, so OpenCLI's own default Chrome profile is used. Never a configured profile id (those cannot contain `@`). */
+export declare const IMPLICIT_PROFILE_ID = "@default";
+export declare const IMPLICIT_PROFILE_LABEL = "OpenCLI \u9ED8\u8BA4";
 export interface LoginPlanCandidate {
     id: string;
     label: string;
     opencliProfile?: string;
+    /** No login profile serves this platform: OpenCLI's own default Chrome profile, no --profile; only for kept tabs and pacing, never probed or reported. */
+    implicit?: true;
     skip?: {
         reason: 'disconnected' | 'needs_login';
         since?: string;
     };
+    /** The caller should run `loginProbe` for this candidate before searching (never set together with `skip`). */
+    probe?: true;
 }
 export interface LoginPlan {
     /** `single` = the platform has no strategy: the profile the M1 rule picks. */
@@ -81,7 +92,18 @@ export interface PlanFacts {
     lastSearch: (profile: string) => {
         state: string;
         at: string;
+        lastOkAt?: string;
+        probedAt?: string;
     } | undefined;
     now: number;
+    /** Whether a quick check can be asked for at all: OpenCLI is on and the site is not known (this run) to have no quick check. */
+    probeable?: boolean;
 }
+/** Whether a candidate with this last-seen row should be quick-checked before a search. */
+export declare function needsProbe(seen: {
+    state: string;
+    at: string;
+    lastOkAt?: string;
+    probedAt?: string;
+} | undefined, now: number): boolean;
 export declare function buildLoginPlan(facts: PlanFacts): LoginPlan;

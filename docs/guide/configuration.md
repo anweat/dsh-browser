@@ -65,7 +65,10 @@
         loginScope: [work]       # 你设的默认范围：搜索只在这些 profile 里选；留空 = 不限定
         siteRates:               # 同一 profile 搜同一站点，两次开始的最小间隔（毫秒，0–600000）；没写的平台默认 2000–4000，0/0 不限
           zhihu: { minIntervalMs: 3000, maxIntervalMs: 6000 }
-        warmTabs: { enabled: true, idleSeconds: 300 } # 保留标签页，空闲 30–3600 秒后释放
+        warmTabs: { enabled: true, idleSeconds: 300 } # 保留标签页，空闲 30–3600 秒后释放（没配登录 profile 的平台也适用）
+        loginPages:              # 登录页 / 注册页地址（https，每项最多 300 字符）；没写的用内置地址（没有逐个核对）；卡片上的“打开登录页”打开的就是这个地址
+          zhihu: { loginUrl: "https://www.zhihu.com/signin", registerUrl: "https://www.zhihu.com/signup" }
+        loginSuggestions: { muted: [] } # 不再给登录建议的平台 id
         rulePacks:               # 域名限定、哈希固定的页面增强包；结构复杂，只在配置文件里编辑
           forum-enhanced:
             matches: [example.com]

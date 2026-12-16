@@ -13,6 +13,38 @@ import { realClock, type TurnClock } from './site-turns.ts'
 export const DAEMON_COMMAND_URL = 'http://127.0.0.1:19825/command'
 const POST_TIMEOUT_MS = 3_000
 
+/**
+ * One POST to the OpenCLI daemon's `/command`: the one HTTP path both the warm-tab release and the login page use.
+ * Resolves with the HTTP verdict and the JSON body (undefined when it is not JSON); rejects on a network error, on the
+ * time limit, or when `signal` aborts. The timeout also bounds a fetch that ignores its signal.
+ */
+export async function postDaemonCommand(fetcher: FetchLike | undefined, body: unknown, timeoutMs: number, signal?: AbortSignal): Promise<{ ok: boolean; data: unknown }> {
+  const send = fetcher ?? (globalThis.fetch as unknown as FetchLike)
+  const control = new AbortController()
+  const onOuter = () => control.abort()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  if (signal?.aborted) throw new Error('aborted')
+  signal?.addEventListener('abort', onOuter, { once: true })
+  try {
+    const stop = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => { control.abort(); reject(new Error('timeout')) }, timeoutMs)
+      control.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+    })
+    stop.catch(() => {})
+    const read = (async () => {
+      const response = await send(DAEMON_COMMAND_URL, { method: 'POST', headers: { 'X-OpenCLI': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: control.signal })
+      let data: unknown
+      try { data = await response.json() } catch { data = undefined }
+      return { ok: response.ok, data }
+    })()
+    read.catch(() => {})
+    return await Promise.race([read, stop])
+  } finally {
+    if (timer) clearTimeout(timer)
+    signal?.removeEventListener('abort', onOuter)
+  }
+}
+
 /** Platforms whose OpenCLI site name differs from the platform id (none today). */
 export const SITE_NAMES: Readonly<Record<string, string>> = {}
 export const siteOf = (platform: string): string => SITE_NAMES[platform] ?? platform
@@ -79,8 +111,6 @@ export class WarmTabs {
     const log = this.options.log ?? (() => {})
     if (!this.options.opencliOn()) return
     const site = (this.options.siteName ?? siteOf)(entry.platform)
-    const control = new AbortController()
-    let timer: ReturnType<typeof setTimeout> | undefined
     try {
       let contextId: string | undefined
       try { contextId = await this.options.contextOf(entry.profile) } catch { contextId = undefined }
@@ -94,15 +124,11 @@ export class WarmTabs {
         windowMode: 'background',
         timeout: 10,
       }
-      const fetcher = this.options.fetch ?? (globalThis.fetch as unknown as FetchLike)
-      const timeout = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => { control.abort(); reject(new Error('timeout')) }, POST_TIMEOUT_MS) })
-      const send = fetcher(DAEMON_COMMAND_URL, { method: 'POST', headers: { 'X-OpenCLI': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: control.signal })
-      send.catch(() => {})
-      const response = await Promise.race([send, timeout])
+      const response = await postDaemonCommand(this.options.fetch, body, POST_TIMEOUT_MS)
       if (!response.ok) log(`dsh-browser: releasing the warm tab of ${entry.platform} (profile ${entry.profile}) was refused by the OpenCLI daemon`)
     } catch (error) {
       log(`dsh-browser: releasing the warm tab of ${entry.platform} (profile ${entry.profile}) failed: ${String(error instanceof Error ? error.message : error).slice(0, 120)}`)
-    } finally { if (timer) clearTimeout(timer) }
+    }
   }
 
   /** Stop all idle timers without releasing anything. */

@@ -9,7 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { resolveConfig } from '../src/config.ts'
-import { BrowserService } from '../src/browser-service.ts'
+import { BrowserService, CARD_OPEN_LOGIN } from '../src/browser-service.ts'
 import { buildLoginPlan, rateFor, resolveLoginRouting } from '../src/login-routing.ts'
 import { resolveLoginProfiles } from '../src/login-profiles.ts'
 import { SiteTurns } from '../src/site-turns.ts'
@@ -187,12 +187,12 @@ test('loginPlan: a platform with no strategy is mode single with the profile of 
   const t = rig()
   const plan = await warmPlan(t, { platform: 'weibo' })
   assert.equal(plan.mode, 'single')
-  assert.deepEqual(plan.candidates, [{ id: 'work', label: 'Work', opencliProfile: 'work' }])
+  assert.deepEqual(plan.candidates, [{ id: 'work', label: 'Work', opencliProfile: 'work', probe: true }], 'nothing is known of it yet: a quick check is asked for')
   assert.deepEqual(plan.scope, { source: 'none', profiles: [] })
   assert.equal(plan.warm, true)
   assert.equal(plan.note, undefined)
   assert.deepEqual(ids2(await warmPlan(t, { platform: 'unlisted' })), ['home'], 'none lists it: the default')
-  assert.deepEqual((await warmPlan(rig({ profiles: {} }), { platform: 'zhihu' })).candidates, [], 'no profiles: no candidates, no throw')
+  assert.deepEqual((await warmPlan(rig({ profiles: {} }), { platform: 'zhihu' })).candidates, [{ id: '@default', label: 'OpenCLI 默认', implicit: true }], 'no profiles: the one implicit candidate, no throw')
   assert.equal(t.svc.loginProfileFor({ platform: 'weibo' })!.id, 'work', 'loginProfileFor keeps working')
 })
 
@@ -607,4 +607,137 @@ test('loginProfiles: strategyPlatforms lists the platforms whose strategy names 
   assert.deepEqual(of('work').strategyPlatforms, [], 'zhihu and weibo are both in work\'s own platforms')
   assert.deepEqual(of('home').strategyPlatforms, ['bilibili'])
   assert.deepEqual((await rig().svc.loginProfiles()).profiles.map(p => p.strategyPlatforms), [[], [], []], 'no strategy: empty')
+})
+
+// -- the implicit candidate (no login profile serves the platform) ---------------------------------------------------
+
+const IMPLICIT = [{ id: '@default', label: 'OpenCLI 默认', implicit: true }]
+const noDefault = { defaultLoginProfile: undefined }
+
+test('loginPlan: no profiles, or none for the platform and no default, gives one implicit candidate with warm on', { timeout: 20_000 }, async () => {
+  for (const t of [rig({ profiles: {} }), rig({ profiles: undefined, settings: noDefault }), rig({ settings: noDefault })]) {
+    const plan = await warmPlan(t, { platform: 'nothing-here' })
+    assert.deepEqual(plan.candidates, IMPLICIT)
+    assert.equal(plan.mode, 'single')
+    assert.equal(plan.warm, true)
+    assert.deepEqual(plan.scope, { source: 'none', profiles: [] })
+    assert.equal('opencliProfile' in plan.candidates[0]!, false)
+    assert.equal('skip' in plan.candidates[0]!, false)
+    assert.equal('probe' in plan.candidates[0]!, false)
+  }
+  assert.equal((await warmPlan(rig({ profiles: {}, settings: { warmTabs: { enabled: false } } }), { platform: 'zhihu' })).warm, false, 'warm stays what warmTabs says')
+})
+
+test('loginPlan: a profile for the platform, a default profile or a strategy means no implicit candidate', { timeout: 20_000 }, async () => {
+  const t = rig({ settings: noDefault })
+  assert.deepEqual(ids2(await warmPlan(t, { platform: 'weibo' })), ['work'])
+  assert.deepEqual(ids2(await warmPlan(rig(), { platform: 'unlisted' })), ['home'], 'the default profile serves it')
+  const s = rig({ settings: { ...noDefault, loginStrategies: { unlisted: { mode: 'failover', profiles: ['lab', 'home'] } } } })
+  assert.deepEqual(ids2(await warmPlan(s, { platform: 'unlisted' })), ['lab', 'home'])
+})
+
+test('loginPlan: a scope in effect gives no implicit candidate, from the user or from the model', { timeout: 20_000 }, async () => {
+  const user = rig({ settings: { ...noDefault, loginScope: ['lab'] } })
+  const plan = await warmPlan(user, { platform: 'zhihu' })
+  assert.deepEqual(ids2(plan), ['lab'])
+  assert.equal(plan.candidates.some(c => c.implicit), false)
+  const model = rig({ settings: noDefault })
+  const modelPlan = await warmPlan(model, { platform: 'nothing-here', scope: ['home'] })
+  assert.deepEqual(ids2(modelPlan), ['home'])
+  // Pure rule: scope profiles present and nothing matching the base order is never implicit.
+  const profiles = resolveLoginProfiles(two, undefined)
+  const routing = resolveLoginRouting({ scope: ['lab'] }, ids)
+  const pure = buildLoginPlan({ profiles, routing, platform: 'nothing-here', connected: () => 'unknown', lastSearch: () => undefined, now: 0 })
+  assert.equal(pure.candidates.some(c => c.implicit), false)
+  // A model scope of unknown ids is ignored, so no scope is in effect: implicit again.
+  const ignored = await warmPlan(rig({ profiles: {} }), { platform: 'zhihu', scope: ['ghost'] })
+  assert.deepEqual(ignored.candidates, IMPLICIT)
+})
+
+test('loginPlan: the implicit candidate is not probed, even when a quick check could be asked for', { timeout: 20_000 }, async () => {
+  const t = rig({ profiles: {} })
+  assert.deepEqual((await warmPlan(t, { platform: 'zhihu' })).candidates, IMPLICIT)
+  assert.equal(t.posts.length, 0)
+})
+
+test('loginPlan: with OpenCLI off the implicit candidate is still listed, the plan asks for no kept tab, and nothing is released', { timeout: 20_000 }, async () => {
+  const t = rig({ profiles: {}, opencli: false, settings: { warmTabs: { idleSeconds: 30 } } })
+  const plan = await t.svc.loginPlan({ platform: 'zhihu' })
+  assert.deepEqual(plan.candidates, IMPLICIT)
+  assert.equal(plan.warm, false, 'a persistent session would never be released: it is not asked for')
+  const turn = await t.svc.siteTurn({ platform: 'zhihu', profile: '@default' }); turn.release()
+  await t.clock.advance(3_600_000); await t.svc.close()
+  assert.deepEqual(t.posts, [])
+})
+
+test('siteTurn: "@default" queues one at a time and is spaced by the platform\'s siteRates, apart from the other profiles', { timeout: 20_000 }, async () => {
+  const t = rig({ profiles: {}, random: () => 0, settings: { siteRates: { zhihu: { minIntervalMs: 5000, maxIntervalMs: 5000 } } } })
+  const a = await t.svc.siteTurn({ platform: 'zhihu', profile: '@default' })
+  let b: any; void t.svc.siteTurn({ platform: 'zhihu', profile: '@default' }).then(turn => { b = turn })
+  let other: any; void t.svc.siteTurn({ platform: 'zhihu', profile: 'work' }).then(turn => { other = turn })
+  await settle()
+  assert.equal(b, undefined, 'queued behind the first turn')
+  assert.ok(other, 'another profile has its own queue')
+  a.release(); await settle()
+  assert.equal(b, undefined, 'spaced')
+  await t.clock.advance(4999); assert.equal(b, undefined)
+  await t.clock.advance(1); assert.equal(b.waitedMs, 5000)
+  b.release()
+  other.release()
+  await t.svc.close()
+})
+
+test('warm tabs: "@default" is released with the default contextId, or without one when none is known', { timeout: 20_000 }, async () => {
+  const t = rig({ profiles: {}, settings: { warmTabs: { enabled: true, idleSeconds: 60 } } })
+  const turn = await t.svc.siteTurn({ platform: 'zhihu', profile: '@default' }); turn.release()
+  await t.clock.advance(60_000)
+  assert.equal(t.posts.length, 1)
+  assert.deepEqual({ ...t.posts[0]!.body, id: undefined }, { id: undefined, action: 'close-window', contextId: 'ctx-2', session: 'site:zhihu', surface: 'adapter', siteSession: 'persistent', windowMode: 'background', timeout: 10 })
+  const unknown = rig({ profiles: {}, settings: { warmTabs: { idleSeconds: 30 } }, aliases: { aliases: {} }, daemon: { profiles: [{ contextId: 'a', extensionConnected: true }, { contextId: 'b', extensionConnected: true }] } })
+  const u = await unknown.svc.siteTurn({ platform: 'zhihu', profile: '@default' }); u.release()
+  await unknown.clock.advance(30_000)
+  assert.equal(unknown.posts.length, 1)
+  assert.equal('contextId' in unknown.posts[0]!.body, false)
+  const down = rig({ profiles: {}, settings: { warmTabs: { idleSeconds: 30 } }, daemon: 'down' })
+  const d = await down.svc.siteTurn({ platform: 'zhihu', profile: '@default' }); d.release()
+  await down.clock.advance(30_000)
+  assert.equal(down.posts.length, 1)
+  assert.equal('contextId' in down.posts[0]!.body, false)
+  // close() releases a kept "@default" session as well.
+  const closing = rig({ profiles: {} })
+  const c = await closing.svc.siteTurn({ platform: 'weibo', profile: '@default' }); c.release()
+  await closing.svc.close()
+  assert.equal(closing.posts.length, 1)
+  assert.equal(closing.posts[0]!.body.session, 'site:weibo')
+})
+
+test('"@default" is refused by probe, report, check, help and openLogin, writes no status row and is not listed by loginProfiles', { timeout: 20_000 }, async () => {
+  for (const profiles of [{}, two] as const) {
+    const t = rig({ profiles, settings: noDefault })
+    const probe = await t.svc.loginProbe({ profile: '@default', platform: 'zhihu' })
+    assert.equal(probe.result, 'error')
+    t.svc.reportLoginOutcome({ profile: '@default', platform: 'zhihu', action: 'search', outcome: 'needs_login' })
+    t.svc.reportLoginOutcome({ profile: '@default', platform: 'zhihu', action: 'search', outcome: 'ok' })
+    const check = await t.svc.loginCheck({ profile: '@default', platform: 'zhihu' })
+    assert.equal(check.result, 'refused')
+    const open = await (t.svc as any)[CARD_OPEN_LOGIN]({ profile: '@default', platform: 'zhihu' })
+    assert.equal(open.result, 'refused')
+    const help = t.svc.loginHelp({ profile: '@default', platform: 'nothing-here' })
+    assert.equal(help.profile, undefined, 'no profile is named in the help')
+    assert.equal(help.canOpenLogin, false)
+    const view = await t.svc.loginProfiles()
+    assert.equal(view.profiles.some(p => p.id === '@default'), false)
+    assert.equal(JSON.stringify(view).includes('@default'), false)
+    assert.deepEqual(t.posts, [], 'nothing was sent to the daemon')
+    // A planned-and-used implicit candidate leaves no row either.
+    const turn = await t.svc.siteTurn({ platform: 'zhihu', profile: '@default' }); turn.release()
+    await t.svc.close()
+    const file = (t.svc as any).config.loginStatusFile as string
+    assert.equal(fs.existsSync(file) ? fs.readFileSync(file, 'utf8').includes('@default') : false, false)
+  }
+})
+
+test('loginHelp: with no profile serving the platform it names no profile (the implicit candidate is not one)', { timeout: 20_000 }, () => {
+  const t = rig({ profiles: {} })
+  assert.equal(t.svc.loginHelp({ platform: 'zhihu' }).profile, undefined)
 })

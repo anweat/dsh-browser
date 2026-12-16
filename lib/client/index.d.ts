@@ -4,6 +4,7 @@ import { type BrowserCardState } from './form.ts';
 import type { PromptExtraKind, PromptExtraValue, PromptTextFieldId } from './prompts-form.ts';
 import type { AuthProfileEntry } from './auth-profiles-form.ts';
 import type { LoginProfileEntry } from './login-profiles-form.ts';
+import type { PageEntry } from './login-help-form.ts';
 import type { RateEntry, StrategyEntry, WarmEntry } from './login-routing-form.ts';
 import { type LoginStatusState } from './login-status-client.ts';
 import type { PolicyFieldName } from './policy-fields.ts';
@@ -48,10 +49,16 @@ export type BrowserSettingsCardProps = PropsLocale<typeof NS> & {
     saveSiteRate: (platform: string, entry: RateEntry) => void;
     removeSiteRate: (platform: string) => void;
     setWarmTabs: (entry: WarmEntry) => void;
+    /** Login help (staged like the rest): a platform's login and register addresses, and the platforms muted from login suggestions. */
+    saveLoginPage: (platform: string, entry: PageEntry) => void;
+    removeLoginPage: (platform: string) => void;
+    setLoginMuted: (platforms: string[]) => void;
     /** What the plugin has seen of each login profile (connection, states), and the user's own check of one platform. */
     useLoginStatus: <R>(selector: (snapshot: LoginStatusState) => R) => R;
     refreshLoginStatus: () => void;
     checkLogin: (profile: string, platform: string) => Promise<void>;
+    /** The "open login page" button: opens the platform's login page in that Chrome profile and waits for the person to log in (up to 5 minutes). */
+    openLogin: (profile: string, platform: string) => Promise<void>;
     usePromptsStatus: <R>(selector: (snapshot: PromptsStatusState) => R) => R;
     refreshPromptsStatus: () => void;
     exportPromptDefaults: () => Promise<void>;
