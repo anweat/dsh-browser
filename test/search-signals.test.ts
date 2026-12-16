@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  CAPTCHA_TEXT, DRIFT_AFTER_MS, EMPTY_TEXT, HOLD_MS, LOGIN_HOST, LOGIN_PATH, LOGIN_TEXT, NO_WRITE_BACK_STATES, POLL_MS, SIGNALS_FN, SearchJudge, navigationFailure, normalizeSample, signalsArg, signalsExpression, stripUrl,
+  CAPTCHA_TEXT, DRIFT_AFTER_MS, EMPTY_TEXT, HOLD_MS, LOGIN_HOST, LOGIN_PATH, LOGIN_TEXT, NO_WRITE_BACK_STATES, POLL_MS, SIGNALS_FN, SearchJudge, navigationFailure, normalizeSample, signalsArg, signalsExpression,
   type SearchItem, type SearchSample,
 } from '../src/search-signals.ts'
 
@@ -141,9 +141,7 @@ test('the page-side script is plain source (no helpers a transpiler could inject
   assert.equal(arg.spec.loginSelector, '')
 })
 
-test('stripUrl drops query and hash; navigationFailure tells timeouts from network errors; the no-write-back states are exactly the bad answers', () => {
-  assert.equal(stripUrl('https://a.example.com/s?q=secret#frag'), 'https://a.example.com/s')
-  assert.equal(stripUrl('not a url'), undefined)
+test('navigationFailure tells timeouts from network errors; the no-write-back states are exactly the bad answers', () => {
   assert.equal(navigationFailure(new Error('page.goto: Timeout 12000ms exceeded.')).state, 'timeout')
   const net = navigationFailure(new Error('page.goto: net::ERR_CONNECTION_REFUSED at http://127.0.0.1:9/'))
   assert.equal(net.state, 'network')

@@ -35,7 +35,7 @@ import { BUILTIN_SCRIPTS, builtinScript, executeUserscript, validateUserscript, 
 import { configuredBrowserActions, configuredBrowserTools, type AutomationMode } from './freedom.ts'
 import { describeOpencliError, filterOpencliCatalog, parseOpencliCatalog, parseOpencliCatalogPage, parseOpencliFailure, parseOpencliHelp, type OpencliCatalogFilter, type OpencliCatalogItem } from './opencli-catalog.ts'
 import { UsageGovernor } from './usage-policy.ts'
-import { DEFAULT_SEARCH_TIMEOUT_MS, MAX_RESULTS, POLL_MS, SearchJudge, navigationFailure, normalizeSample, signalsExpression, stripUrl, type PlatformSpec, type SearchItem, type SearchPageResult, type Verdict } from './search-signals.ts'
+import { DEFAULT_SEARCH_TIMEOUT_MS, MAX_RESULTS, POLL_MS, SearchJudge, navigationFailure, normalizeSample, signalsExpression, landedUrl, type PlatformSpec, type SearchItem, type SearchPageResult, type Verdict } from './search-signals.ts'
 import { LoginService, type LoginCheckResult, type LoginHelp, type LoginOpenResult, type LoginPlan, type LoginProbeResult, type LoginProfilesView, type LoginSeams, type SiteTurn } from './login-service.ts'
 import type { LoginAction, LoginOutcome } from './login-status.ts'
 import { PolicyOverlayStore, domainBase, type AuditEntry, type ChangeMeta, type Direction, type PolicyChange, type PolicyDiff } from './policy-overlay.ts'
@@ -131,19 +131,6 @@ export interface SnapshotResult {
   usedRule?: string
   /** See {@link landedUrl}. */
   finalUrl?: string
-}
-
-/**
- * Where a page was when it was read: after HTTP redirects and after the page's own scripts moved it. Only http(s), without a
- * user name or password; the query and the fragment are kept. Undefined when it cannot be told; never throws.
- */
-export function landedUrl(page: { url?: () => string }): string | undefined {
-  try {
-    const url = new URL(page.url!())
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined
-    url.username = ''; url.password = ''
-    return url.href
-  } catch { return undefined }
 }
 
 export type { PlatformSpec, SearchItem, SearchPageState, SearchPageResult } from './search-signals.ts'
@@ -1475,7 +1462,7 @@ export class BrowserService {
     if (signal?.aborted) onAbort()
     else signal?.addEventListener('abort', onAbort)
     const finish = (verdict: Pick<SearchPageResult, 'state' | 'detail'>, items: SearchItem[] = [], status?: number): SearchPageResult => {
-      const finalUrl = page.isClosed?.() ? undefined : stripUrl(page.url())
+      const finalUrl = page.isClosed?.() ? undefined : landedUrl(page)
       return { state: verdict.state, items, tookMs: Date.now() - started, ...status ? { status } : {}, ...finalUrl ? { finalUrl } : {}, detail: verdict.detail, ...session.profile ? { authProfile: session.profile.id } : {} }
     }
     try {

@@ -35,21 +35,24 @@ describe('finalUrl', { skip: detection.ok ? false : detection.reason }, () => {
   })
 
   const cases: [string, string, string][] = [
-    ['no jump', '/plain?q=1', '/plain?q=1'], ['an HTTP redirect', '/moved', '/end?from=http#part'], ['a jump by the page', '/script', '/end?from=script'],
-    ['a jump shortly after loading', '/later', '/end?from=timer'], ['an address changed without loading', '/history', '/shown'],
+    ['no jump', '/plain?q=1', '/plain'], ['an HTTP redirect', '/moved', '/end'], ['a jump by the page', '/script', '/end'],
+    ['a jump shortly after loading', '/later', '/end'], ['an address changed without loading', '/history', '/shown'],
   ]
   for (const [title, from, to] of cases) {
-    it(`${title}: render and snapshot say where the page ended`, async () => {
+    it(`${title}: render, snapshot and searchPage say where the page ended`, async () => {
       const rendered = await browser.service.render(base + from, [])
       assert.equal(rendered.finalUrl, base + to)
       const shot = await browser.service.snapshot(base + from, [], { outDir: dir, screenshot: false })
       assert.equal(shot.finalUrl, base + to)
+      const found = await browser.service.searchPage(base + from, { item: '.none', title: 'a', link: 'a' }, { timeoutMs: 1_000 })
+      assert.equal(found.finalUrl, base + to, 'searchPage names it the same way')
       if (to.startsWith('/end')) { assert.match(rendered.text, /arrived at \/end/); assert.match(shot.text, /arrived at \/end/) }
     })
   }
 
-  it('a user name and password in the address do not come back', async () => {
-    const rendered = await browser.service.render(base.replace('//', '//someone:secret@') + '/plain', [])
-    assert.equal(rendered.finalUrl, base + '/plain')
+  it('a user name, a password and a query in the address do not come back', async () => {
+    const address = base.replace('//', '//someone:secret@') + '/plain?token=x'
+    assert.equal((await browser.service.render(address, [])).finalUrl, base + '/plain')
+    assert.equal((await browser.service.searchPage(address, { item: '.none', title: 'a', link: 'a' }, { timeoutMs: 1_000 })).finalUrl, base + '/plain')
   })
 })

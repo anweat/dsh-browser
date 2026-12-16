@@ -41,7 +41,7 @@ export interface SearchPageResult {
   tookMs: number
   /** HTTP status that ended the navigation: after redirects that of the host they led to, which need not be the one that was asked. */
   status?: number
-  /** Final URL without query and hash. */
+  /** See {@link landedUrl}. */
   finalUrl?: string
   /** One English sentence naming the basis. Never holds cookies, tokens or page text. */
   detail?: string
@@ -229,9 +229,17 @@ export function normalizeSample(raw: unknown): SearchSample | undefined {
   return { items, captcha: row.captcha === true, login: row.login === true, empty: row.empty === true, listLike: Number(row.listLike) || 0, nodes: Number(row.nodes) || 0 }
 }
 
-/** An address without its query and hash. */
-export function stripUrl(url: string): string | undefined {
-  try { const parsed = new URL(url); parsed.search = ''; parsed.hash = ''; return parsed.href } catch { return undefined }
+/**
+ * Where a page was when it was read (`finalUrl` of render, snapshot and searchPage): after HTTP redirects and after the
+ * page's own scripts moved it. Only protocol, host, port and path: a user name, a password, the query and the fragment
+ * can hold secrets and are left out, so it tells which site and page it was and is no address to open again. Undefined
+ * for anything but http(s) and when it cannot be told; never throws.
+ */
+export function landedUrl(page: { url?: () => string }): string | undefined {
+  try {
+    const url = new URL(page.url!())
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.origin + url.pathname : undefined
+  } catch { return undefined }
 }
 
 export interface Verdict { state: Exclude<SearchPageState, 'network' | 'timeout'>; detail: string }
