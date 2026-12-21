@@ -15,7 +15,7 @@ import type {} from '@deepseek-ai/dsh-tools'
 import { Config, resolveConfig, type ResolvedConfig } from './config.ts'
 import { BrowserService, sessionKeyFor } from './browser-service.ts'
 import { registerTools } from './tools.ts'
-import { browserCallDecision, browserPolicyDecision } from './approval-policy.ts'
+import { browserCallDecision } from './approval-policy.ts'
 import { resolveBrowserCall } from './actions/surface.ts'
 import { policyChangeFor } from './actions/policy.ts'
 import { registerSkillWhenAvailable } from './skill.ts'
@@ -112,21 +112,23 @@ export function apply(ctx: Context, config: Config): void {
     const downstream = await next()
     if (downstream.kind !== 'allow') return downstream
     const call = resolveBrowserCall(exec.name, exec.arguments)
+    // Tool names this plugin does not own belong to their registering plugin and
+    // its own approval policy. Passing them through keeps sibling browser plugins
+    // (for example @linxin666/dsh-client-ui-browser-view's browser_tabs) usable;
+    // this hook only gates browser_index, browser_call and its own flat tools.
+    if (call === undefined) return downstream
     // `unresolved` is a browser_call naming no known action: it runs no
     // action and returns a structured UNKNOWN_ACTION error, so nothing to approve.
-    if (call?.kind === 'index' || call?.kind === 'unresolved') return downstream
-    if (call?.kind === 'action') {
-      // automation.run and automation.develop test act on a stored asset: the policy needs to know what kind it is,
-      // and for a recipe draft which steps it would replay.
-      const callArgs = (call.args ?? {}) as { id?: unknown; action?: unknown }
-      const replaysAsset = call.action === 'automation.run' || (call.action === 'automation.develop' && callArgs.action === 'test')
-      const target = replaysAsset && typeof callArgs.id === 'string' ? assets.get(callArgs.id) : undefined
-      const policyChange = policyChangeFor(call.action, call.args)
-      const preview = policyChange ? service.previewPolicyChange(policyChange) : undefined
-      const decision = browserCallDecision(call.action, call.args, resolved.automationMode, target?.kind, call.action === 'automation.develop' ? target?.recipe : undefined, target ? { id: target.id, name: target.name, revision: target.revision } : undefined, preview)
-      return decision.kind === 'ask' ? autoApproval.resolve(exec, call.action, call.args, decision) : decision
-    }
-    return browserPolicyDecision(exec.name, exec.arguments, resolved.automationMode)
+    if (call.kind === 'index' || call.kind === 'unresolved') return downstream
+    // automation.run and automation.develop test act on a stored asset: the policy needs to know what kind it is,
+    // and for a recipe draft which steps it would replay.
+    const callArgs = (call.args ?? {}) as { id?: unknown; action?: unknown }
+    const replaysAsset = call.action === 'automation.run' || (call.action === 'automation.develop' && callArgs.action === 'test')
+    const target = replaysAsset && typeof callArgs.id === 'string' ? assets.get(callArgs.id) : undefined
+    const policyChange = policyChangeFor(call.action, call.args)
+    const preview = policyChange ? service.previewPolicyChange(policyChange) : undefined
+    const decision = browserCallDecision(call.action, call.args, resolved.automationMode, target?.kind, call.action === 'automation.develop' ? target?.recipe : undefined, target ? { id: target.id, name: target.name, revision: target.revision } : undefined, preview)
+    return decision.kind === 'ask' ? autoApproval.resolve(exec, call.action, call.args, decision) : decision
   })
 
   // Provide the `browser` service so consumers (web-search-pro) can inject it.
