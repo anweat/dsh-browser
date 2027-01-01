@@ -15,6 +15,23 @@ dsh plugin --profile <name> add @anweat/dsh-browser@<版本>
 
 DSH Desktop 上的升级方式见 [README 的 Desktop 安装](README.md#安装)。
 
+## 0.3.3（待发布）
+
+**摘要**：0.3.3 让插件能装进 DSH 0.4.0 线，并修复本插件误拦其他插件 `browser_*` 工具的问题（[#68](https://github.com/anweat/dsh-browser/pull/68)，感谢 @JSH-BITSAE）。**谁应该升级**：准备用或已经在用 DSH 0.4.0 的用户必须升级，0.3.2 会被 0.4.0 宿主拒绝安装；在 0.3.0 线上同时装了别的浏览器类插件的用户也建议升级；其他人可升可不升。
+
+**兼容**：DSH `0.3.0-rc.1` 起的 0.3.0 线和 `0.4.0-rc.1` 起的 0.4.0 线。`engines.dsh` 与受管 DSH peer 改为 `>=0.3.0-rc.1 <0.3.1-0 || >=0.4.0-rc.1 <0.4.1-0`，Cordis 改为 `~4.2.0 || ~4.3.0`，schemastery `>=3.20.0 <4` 和 `engines.node` 不变。`0.3.1`、`0.4.0-alpha.*`、`0.4.1` 及以上（含预发布）仍被拒绝。配置键、工具和 `browser` 服务都没有变。
+
+**改了什么**：
+
+- **不再拦别的插件的工具**（[#68](https://github.com/anweat/dsh-browser/pull/68)）：以前审批钩子把所有不认识的 `browser_*` 或“组.动作”形式的工具名都当成错误调用拒绝，别的插件自己的 `browser_tabs`、`browser_navigate` 等因此用不了。现在只管 `browser_index`、`browser_call` 和本插件自己的平铺工具，其余交给所属插件和它的审批策略。本插件自己动作的审批不变。
+- **开发依赖**升到 DSH `0.4.0-rc.2`、cordis 4.3.0、schemastery 3.21.0。除上面的修复外，源码没有为 0.4.0 改动。
+
+**已知限制**：0.3.2 列出的登录态限制仍然存在。没有验证：DSH 0.3.0 / 0.4.0 正式版、真实 DSH 桌面端（Electron）、Windows、带模型的会话。
+
+**升级**：`dsh plugin --profile <name> add @anweat/dsh-browser@0.3.3`，然后完整重启 profile。不需要改配置。从 0.3.0 升到 0.4.0 宿主时，先升级插件再升级宿主。
+
+**验证**：`pnpm run verify`（588 项单测）与 `pnpm run test:e2e`（111 项）在 Node 24.24.0 上通过（macOS）。隔离的 0.4.0-rc.2 与 0.3.0-rc.5 宿主上，和 dsh-web-search-pro 0.3.3 同装，安装、headless 工具调用、别的插件的 `browser_tabs`、Web 设置卡片的渲染与保存都通过。记录见 [docs/validation/2027-01-02-dsh-0.4.0-rc.2.md](docs/validation/2027-01-02-dsh-0.4.0-rc.2.md)。
+
 ## 0.3.2（2026-12-16）
 
 **摘要**：0.3.2 修复登录态丢失（[#61](https://github.com/anweat/dsh-browser/issues/61) 的第 1–5、7–9 条）：多个会话共用一个登录档案、会话被挤掉、打开中途被关闭时，保存的登录不再被覆盖或丢掉。另外给 `script.evaluate` 加了两种可选的自动放行（[#60](https://github.com/anweat/dsh-browser/issues/60)），**都默认关闭**。支持的宿主与 0.3.1 相同，原有配置键不变。**谁应该升级**：用 `authProfiles` 加 `persistState` 的用户；其他用户按需升级。**升级前请先看下面的“行为变化”**。

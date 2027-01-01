@@ -232,6 +232,10 @@ test('the real Host hook: invalid arguments are not asked about, valid ones are,
     assert.deepEqual(await decide('browser_call', { action: 'act.fill', args: 'text' }), { kind: 'allow' })
     assert.deepEqual(await decide('browser_call', { action: 'act.nope', args: {} }), { kind: 'allow' })
     assert.deepEqual(await decide('browser_call', { action: 'automation.develop', args: {} }), { kind: 'allow' })
+    // Tools registered by another browser plugin are not this plugin's to gate:
+    // their names may share the browser_ prefix (e.g. browser_tabs, browser_navigate).
+    assert.deepEqual(await decide('browser_tabs', {}), { kind: 'allow' })
+    assert.deepEqual(await decide('browser_navigate', { url: 'https://example.com' }), { kind: 'allow' })
   } finally { fiber.dispose() }
 
   // read-only still denies a disabled action even with wrong arguments.
